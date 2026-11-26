@@ -3665,10 +3665,16 @@ impl<'a> Lower<'a> {
         // host waves know every lane runs that block, and in the paired form, whose host wave
         // runs every block with all its lanes.
         let made = self.def_block.get(&lo).copied();
+        let native_whole = self.console_lanes && !self.x.native.wave64 && !self.local
+            && matches!(self.x.native.io, StageIo::Cs(cs)
+                if cs.threads.iter().product::<u32>().is_multiple_of(32))
+            && made.is_none_or(|b| all_lane_blocks(self.x.st)
+                .is_some_and(|all| all.get(b).copied().unwrap_or(false)));
         let whole = self.twin.is_some()
+            || native_whole
             || self.exchange.is_some() && !self.local && made.is_none_or(|b| self.all_lanes(b));
         if !self.x.st.active.contains(&lo) && !whole {
-            if self.exchange.is_some() && !self.local {
+            if (self.exchange.is_some() || self.console_lanes && !self.x.native.wave64) && !self.local {
                 need(made.unwrap_or(0));
             }
             return Err(MASK_ELSEWHERE);
