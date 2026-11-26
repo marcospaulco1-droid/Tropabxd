@@ -6410,8 +6410,7 @@ impl<'a> Lower<'a> {
         // texture's; and no buffer `sized_view` did not take (a stride of 4 or less may be a
         // typed view's component count, and the address is `view_address`'s below).
         let layers = inst.write(Reg::S(code + 4)).is_some_and(|v| self.read_as_number(v));
-        let unused = if use_at.is_none() && sized.is_none()
-            && (count == 4 || count == 8 && !layers) {
+        let unused = if use_at.is_none() && sized.is_none() && count == 8 && !layers {
             self.unused_descriptor_kind(inst, site, code, count)
         } else {
             None
@@ -6704,14 +6703,7 @@ impl<'a> Lower<'a> {
             }
             // the record count
             4 if read(2) && used.is_none_or(|u| u.dwords == 4) => {
-                // Query structured views in records, not through a raw byte view.
-                let stride = used.map_or(0, |u| u.stride);
-                let props = if stride >= 4 && stride.is_multiple_of(4) {
-                    (12 | u, stride)
-                } else {
-                    (11 | u, 0)
-                };
-                Some((0, props, None, uav, used))
+                Some((0, (11 | u, 0), None, uav, used))
             }
             _ => None,
         }
