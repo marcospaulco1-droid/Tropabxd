@@ -86,6 +86,8 @@ static BYTES: AtomicU64 = AtomicU64::new(0);
 /// Since the start: uploads, bytes, microseconds from the asking until the
 /// copy had run, the longest; askings turned down; waits of lists.
 static STATS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+// Count the first reason an upload stays on the command list.
+static DECLINED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Takes the first upload of `resource`'s levels from `first` on, `there` of
 /// whose bytes are mapped (`u64::MAX`: not known). `None`: the list's.
@@ -95,7 +97,8 @@ pub(crate) fn take(resource: This, first: u32, there: u64) -> Option<Taken> {
 
 fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
     workers()?;
-    let turned_down = || {
+    let turned_down = |counter: &AtomicU64| {
+        counter.fetch_add(1, Relaxed);
         STATS[4].fetch_add(1, Relaxed);
         None
     };
@@ -105,9 +108,13 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         return way.iter().find(|(serial, _)| *serial == copy.serial).map(|(_, job)| Taken::Known(job.clone()));
     }
     let most = if crate::residency::limited_host_ram() { 32 << 20 } else { MOST };
-    if !crate::residency::allow_staging_growth(false)
-        || BYTES.load(Relaxed) >= most
-        || copy.flags() & 0x7 != 0
+    if !crate::residency::allow_staging_growth(false) {
+        return turned_down(&DECLINED[0]);
+    }
+    if BYTES.load(Relaxed) >= most {
+        return turned_down(&DECLINED[1]);
+    }
+    if copy.flags() & 0x7 != 0
         || copy.state.load(Relaxed) != 0
         || copy.grown.load(Relaxed)
         || copy.tiled.is_some()
@@ -116,10 +123,10 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         || super::host_wrote(resource as usize)
         || crate::resource::alias_of(resource).is_some()
     {
-        return turned_down();
+        return turned_down(&DECLINED[2]);
     }
     if copy.ahead.compare_exchange(NONE, PENDING, Relaxed, Relaxed).is_err() {
-        return turned_down();
+        return turned_down(&DECLINED[3]);
     }
     super::PICKING.set(Some(there));
     let staging = super::staging(resource, &copy, first);
@@ -128,7 +135,7 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         !s.on_demand && s.first == s.level0 && !s.uploaded.load(Relaxed) && s.once.load(Relaxed)
     }) else {
         copy.ahead.store(LISTED, Relaxed);
-        return turned_down();
+        return turned_down(&DECLINED[4]);
     };
     if super::no_wait() && super::fill_unlocked() {
         staging.expected.store(if there == u64::MAX { super::mapped_bytes(staging.memory, staging.read) } else { there }, Relaxed);
@@ -324,6 +331,14 @@ fn finish(jobs: Vec<Arc<Job>>) {
         let all = STATS[2].fetch_add(us, Relaxed) + us;
         let most = STATS[3].fetch_max(us, Relaxed).max(us);
         if n == 1 || n.is_multiple_of(5000) {
+            tracing::info!(
+                staging_pressure = DECLINED[0].load(Relaxed),
+                byte_limit = DECLINED[1].load(Relaxed),
+                resource_ineligible = DECLINED[2].load(Relaxed),
+                already_claimed = DECLINED[3].load(Relaxed),
+                staging_ineligible = DECLINED[4].load(Relaxed),
+                "ahead upload requests left on command lists, cumulative"
+            );
             tracing::info!(
                 "textures uploaded ahead of the lists (VICTORY_UPLOAD_AHEAD=1), since the start: {n}, {} MB, {:.1} ms from the asking until they were there, the longest {:.0}; {} turned down, {} waited for by lists",
                 bytes >> 20,
