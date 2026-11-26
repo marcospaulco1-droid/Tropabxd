@@ -286,6 +286,7 @@ pub fn run(
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
+    let completed = AtomicUsize::new(0);
     for root in &paths {
         for entry in walkdir::WalkDir::new(root)
             .into_iter()
@@ -317,6 +318,10 @@ pub fn run(
                         };
                         while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                             translate(job, entry.path(), &seen, &mut t, &mut checks);
+                            let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                            if done % 1000 == 0 {
+                                eprintln!("translation progress: {done} containers examined");
+                            }
                         }
                         lock(&total).merge(t);
                     });
