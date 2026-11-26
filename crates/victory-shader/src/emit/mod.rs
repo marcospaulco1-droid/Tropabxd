@@ -79,6 +79,12 @@
 //!   geometry shader of ours between the translated vertex and pixel
 //!   shaders and draws triangle lists with the title's own vertex counts.
 //!   It binds nothing.
+//! * **Geometry shaders** ([`HwStage::Gs`], `gs_6_6`; added 2026-11-25): the
+//!   title's geometry programs, triangles in and triangle strips out, between
+//!   the container's VS program (the other compilation of the ES half the
+//!   console runs before them) and the pixel shader; user data and
+//!   descriptors as above, visible to the geometry stage. Their LDS rings are
+//!   their inputs and outputs ([`crate::geometry`], `rings.rs`).
 
 mod bitcode;
 mod container;
@@ -86,6 +92,8 @@ mod container;
 mod cube_lod_tests;
 #[cfg(all(test, windows))]
 mod diff_tests;
+#[cfg(all(test, windows))]
+mod geometry_tests;
 #[cfg(all(test, windows))]
 mod intersect_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
@@ -412,12 +420,12 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         .find(|p| {
             matches!(
                 p.stage,
-                HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms
+                HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms | HwStage::Gs
             )
         })
         .ok_or(ShaderError::Unsupported {
             offset: 0,
-            what: "a container without a vertex, pixel, compute or mesh program",
+            what: "a container without a vertex, pixel, compute, mesh or geometry program",
         })?;
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
@@ -837,8 +845,7 @@ fn emit_program(
     let mut outputs = sig(FourCC::OSG1)?;
     // Interpolation as DXC declares it by default; pixel inputs that are
     // read get the mode their barycentrics say.
-    let interpolated = if pixel { &mut inputs } else { &mut outputs };
-    for e in interpolated {
+    let mode = |e: &mut container::SigElement| {
         e.interp = match (e.kind, e.comp) {
             (3, _) => 4,
             // Constant, as DXC declares it (the AMD compiler crashed on a
@@ -850,8 +857,14 @@ fn emit_program(
             (0, _) => 1,
             _ => 0,
         };
+    };
+    let interpolated = if pixel { &mut inputs } else { &mut outputs };
+    interpolated.iter_mut().for_each(mode);
+    // A geometry program's inputs are the vertex program's outputs, modes and all.
+    if native.stage == HwStage::Gs {
+        inputs.iter_mut().for_each(mode);
     }
-    // (DexNom/VIctory 5f4c3df4.)
+    // Preserve coolfox's vertex interpolation after the default modes.
     if native.stage == HwStage::Vs
         && let Some(psv) = c.part(FourCC::PSV0)
     {
