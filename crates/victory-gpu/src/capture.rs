@@ -383,7 +383,9 @@ pub(crate) fn dump_targets(frame: u64) {
         let texture = &copy.texture;
         // SAFETY: a live resource.
         let d = unsafe { texture.GetDesc() };
-        if d.SampleDesc.Count > 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+        if d.SampleDesc.Count > 1
+            || !matches!(d.Dimension, D3D12_RESOURCE_DIMENSION_TEXTURE2D | D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+        {
             continue;
         }
         // Every submission has run; the dump's list moves it there and back.
@@ -441,6 +443,20 @@ fn dump_one(
             return;
         }
         let pitch = f.RowPitch as usize;
+        if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), buffer.GetDesc().Width as usize);
+            let slice_pitch = pitch * f.Height as usize;
+            for z in 0..f.Depth as usize {
+                let start = footprint.Offset as usize + z * slice_pitch;
+                let Some(rows) = bytes.get(start..bytes.len().min(start + slice_pitch)) else { break };
+                if let Some(rgba) = to_rgba(f.Format.0 as u32, f.Width as usize, f.Height as usize, pitch, rows) {
+                    let name = format!("frame-{frame}-{i:02}-{resource:?}-{}x{}x{}-z{z}-f{}", f.Width, f.Height, f.Depth, f.Format.0);
+                    save_as(&name, f.Width, f.Height, f.Width as usize * 4, false, &rgba);
+                }
+            }
+            buffer.Unmap(0, None);
+            return;
+        }
         let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
         // A 24-bit depth plane comes back as 32-bit words: which depth values
         // (low 24 bits) and which top bytes it holds, the most common first.
