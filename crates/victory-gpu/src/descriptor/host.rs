@@ -1800,14 +1800,13 @@ impl HostHeap {
         self.count
     }
 
-    /// The GPU address of the table of element strides by title slot (view
-    /// heaps).
     /// The table of view addresses by title slot (view heaps): its GPU
     /// address and its buffer, for a list to hold.
     pub(crate) fn addresses(&self) -> Option<(u64, &ID3D12Resource)> {
         self.addresses.as_ref().map(|a| (a.1, &a.0))
     }
 
+    /// The GPU address of the table of element strides by title slot (view heaps).
     pub(crate) fn strides_gpu(&self) -> Option<u64> {
         self.strides.as_ref().map(|s| s.1)
     }
@@ -4897,6 +4896,30 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heap_view_addresses_follow_replacement_and_clear() {
+        assert_ne!(victory_shader::emit::SLOT_VIEW_ADDRESSES,
+            victory_shader::emit::SLOT_TABLE_STRIDES);
+        let Some(heap) = HostHeap::new(false, 4) else { return };
+        let (_, _, mapping) = heap.addresses.as_ref().expect("view address table");
+        let read = || unsafe {
+            // Slot 1 is inside this live upload mapping.
+            let p = (*mapping as *const u32).add(2);
+            u64::from(p.read_volatile()) | u64::from(p.add(1).read_volatile()) << 32
+        };
+        for address in [0x1234_5678_0000u64, 0x2345_6789_0000] {
+            let mut words = [0u32; 10];
+            words[1] = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32;
+            words[4] = address as u32;
+            words[5] = (address >> 32) as u32;
+            let view = View::Shader(0, Some(words));
+            heap.note_buffer(1, Some(&view), false);
+            assert_eq!(read(), address);
+        }
+        heap.note_buffer(1, None, false);
+        assert_eq!(read(), 0);
+    }
 
     /// A view of a host copy that begins at a later level shows the same
     /// levels of it.
