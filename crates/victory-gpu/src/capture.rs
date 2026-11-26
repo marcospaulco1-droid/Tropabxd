@@ -446,6 +446,17 @@ fn dump_one(
         if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
             let bytes = std::slice::from_raw_parts(data.cast::<u8>(), buffer.GetDesc().Width as usize);
             let slice_pitch = pitch * f.Height as usize;
+            // PNGs normalize each slice. Keep the source bytes and layout for quantitative comparisons.
+            if let Some(folder) = folder() {
+                let name = format!("frame-{frame}-{i:02}-{resource:?}-volume");
+                let layout = format!("width={}\nheight={}\ndepth={}\nformat={}\nrow_pitch={}\nslice_pitch={}\noffset={}\nbytes={}\n",
+                    f.Width, f.Height, f.Depth, f.Format.0, pitch, slice_pitch, footprint.Offset, bytes.len());
+                if let Err(error) = std::fs::write(folder.join(format!("{name}.bin")), bytes)
+                    .and_then(|_| std::fs::write(folder.join(format!("{name}.txt")), layout))
+                {
+                    tracing::warn!(%error, "3D target raw capture failed");
+                }
+            }
             for z in 0..f.Depth as usize {
                 let start = footprint.Offset as usize + z * slice_pitch;
                 let Some(rows) = bytes.get(start..bytes.len().min(start + slice_pitch)) else { break };
@@ -457,7 +468,7 @@ fn dump_one(
             buffer.Unmap(0, None);
             return;
         }
-        let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
+        let rows = std::slice::from_raw_parts(data.cast::<u8>(), buffer.GetDesc().Width as usize);
         // A 24-bit depth plane comes back as 32-bit words: which depth values
         // (low 24 bits) and which top bytes it holds, the most common first.
         if matches!(d.Format.0, 44..=47) {
