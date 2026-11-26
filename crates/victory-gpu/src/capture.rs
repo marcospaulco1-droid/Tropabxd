@@ -160,17 +160,17 @@ pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, ro
     save_as(&format!("frame-{n}"), width, height, pitch, bgra, rows);
 }
 
-/// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size.
+/// Saves at half size by default; full size keeps single-pixel diagnostic detail.
 fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     let Some(folder) = folder() else { return };
-    let (w, h) = ((width / 2).max(1), (height / 2).max(1));
-    // Filter byte 0 per row, then RGB of every other pixel of every other row.
+    let step = if crate::switch::on("VICTORY_CAPTURE_FULL") { 1 } else { 2 };
+    let (w, h) = ((width / step).max(1), (height / step).max(1));
     let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
     for y in 0..h as usize {
         raw.push(0);
-        let row = &rows[(2 * y).min(height as usize - 1) * pitch..];
+        let row = &rows[(step as usize * y).min(height as usize - 1) * pitch..];
         for x in 0..w as usize {
-            let p = &row[(2 * x).min(width as usize - 1) * 4..][..3];
+            let p = &row[(step as usize * x).min(width as usize - 1) * 4..][..3];
             if bgra {
                 raw.extend([p[2], p[1], p[0]]);
             } else {
@@ -181,7 +181,7 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
     let png = encode(w, h, &raw);
     let path = folder.join(format!("{name}.png"));
     match std::fs::write(&path, png) {
-        Ok(()) => tracing::info!(path = %path.display(), "frame saved"),
+        Ok(()) => tracing::info!(path = %path.display(), width, height, png_width = w, png_height = h, "frame saved"),
         Err(e) => tracing::warn!(error = %e, path = %path.display(), "frame not saved"),
     }
 }
@@ -540,7 +540,8 @@ fn half(h: u16) -> f32 {
     let (sign, exp, man) = ((h >> 15) as u32, ((h >> 10) & 0x1f) as i32, (h & 0x3ff) as f32);
     let v = match exp {
         0 => man * 2f32.powi(-24),
-        31 => f32::INFINITY,
+        31 if man == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
         e => (1.0 + man / 1024.0) * 2f32.powi(e - 15),
     };
     if sign == 1 { -v } else { v }
@@ -552,7 +553,8 @@ fn small_float(bits: u32, man: u32) -> f32 {
     let (exp, m) = ((bits >> man) & 0x1f, (bits & ((1 << man) - 1)) as f32);
     match exp {
         0 => m / (1 << man) as f32 * 2f32.powi(-14),
-        31 => f32::INFINITY,
+        31 if m == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
         e => (1.0 + m / (1 << man) as f32) * 2f32.powi(e as i32 - 15),
     }
 }
@@ -706,6 +708,11 @@ fn to_rgba(format: u32, w: usize, h: usize, pitch: usize, rows: &[u8]) -> Option
     // a night scene under one lamp of 50 units came out all black.
     let curved = matches!(format, 1..=2 | 9..=10 | 26);
     for v in values {
+        // Mark invalid HDR texels in diagnostic PNGs so they can be located across passes.
+        if curved && v.iter().any(|c| c.is_nan()) {
+            out.extend([255, 0, 255, 255]);
+            continue;
+        }
         let c = v.map(|c| {
             let t = ((c - low) / range).clamp(0.0, 1.0);
             ((if curved { t.cbrt() } else { t }) * 255.0) as u8
@@ -717,6 +724,23 @@ fn to_rgba(format: u32, w: usize, h: usize, pitch: usize, rows: &[u8]) -> Option
 
 /// Pixels per side of the grid [`probe`] reads.
 const GRID: u32 = 4;
+
+#[cfg(test)]
+mod hdr_capture_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_samples_are_distinct_from_black_and_infinity() {
+        assert!(half(0x7c01).is_nan());
+        assert_eq!(half(0xfc00), f32::NEG_INFINITY);
+        assert_eq!(small_float(31 << 5, 5), f32::INFINITY);
+        for bits in [5, 6] {
+            assert!(small_float((31 << bits) | 1, bits).is_nan());
+        }
+        let pixels = [0_u32, (31 << 6) | 1].map(u32::to_le_bytes).concat();
+        assert_eq!(to_rgba(26, 2, 1, 8, &pixels).unwrap(), [0, 0, 0, 255, 255, 0, 255, 255]);
+    }
+}
 /// Bytes between the grid's pixels in the readback buffer (placement
 /// alignment).
 const SLOT: u64 = 512;
