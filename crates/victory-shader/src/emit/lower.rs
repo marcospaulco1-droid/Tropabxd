@@ -6410,8 +6410,8 @@ impl<'a> Lower<'a> {
         // texture's; and no buffer `sized_view` did not take (a stride of 4 or less may be a
         // typed view's component count, and the address is `view_address`'s below).
         let layers = inst.write(Reg::S(code + 4)).is_some_and(|v| self.read_as_number(v));
-        let unused = if use_at.is_none()
-            && (count == 4 || sized.is_none() && count == 8 && !layers) {
+        let unused = if use_at.is_none() && sized.is_none()
+            && (count == 4 || count == 8 && !layers) {
             self.unused_descriptor_kind(inst, site, code, count)
         } else {
             None
