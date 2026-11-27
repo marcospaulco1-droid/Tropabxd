@@ -69,6 +69,8 @@ struct Tally {
     ms_emitted: usize,
     ms_validated: usize,
     ms_pipelines: usize,
+    ms_linked: usize,
+    geometry_exports: usize,
     gs_programs: usize,
     gs_emitted: usize,
     gs_validated: usize,
@@ -134,6 +136,8 @@ impl Tally {
         self.ms_emitted += other.ms_emitted;
         self.ms_validated += other.ms_validated;
         self.ms_pipelines += other.ms_pipelines;
+        self.ms_linked += other.ms_linked;
+        self.geometry_exports += other.geometry_exports;
         self.gs_programs += other.gs_programs;
         self.gs_emitted += other.gs_emitted;
         self.gs_validated += other.gs_validated;
@@ -149,7 +153,7 @@ impl Tally {
 }
 
 /// Emitted shaders by label, shared between threads.
-type Kept = std::sync::Arc<Mutex<Vec<(String, emit::HostShader)>>>;
+type Kept = std::sync::Arc<Mutex<Vec<(String, emit::HostShader, Vec<u8>)>>>;
 
 /// The optional checks after emission, one set per thread.
 struct Checks {
@@ -382,21 +386,31 @@ pub fn run(
         "             {} emitted of {} geometry programs; {} validated, {} pipelines",
         t.gs_emitted, t.gs_programs, t.gs_validated, t.gs_pipelines
     );
+    println!("linked-mesh  {} checked for depth-only; material pairs require separate validation", t.ms_linked);
+    println!("auxiliary    {} geometry export programs (validated with their geometry stage)", t.geometry_exports);
     if !pairs.is_empty() {
         let host = Host::new(false).map_err(anyhow::Error::msg)?;
         let kept = lock(&kept);
-        let find = |name: &str| kept.iter().find(|(l, _)| l.contains(name));
+        let find = |name: &str| kept.iter().find(|(l, _, _)| l.contains(name));
         for (v, p) in &pairs {
-            let made = match (find(v), find(p)) {
-                (Some((_, vs)), Some((_, ps))) => if vs.stage == HwStage::Ms {
-                    host.mesh_pipeline(vs, ps)
-                } else {
-                    host.pipeline(vs, ps)
+            let made: Result<(), String> = (|| {
+                let (Some((_, vs, vc)), Some((_, ps, pc))) = (find(v), find(p)) else {
+                    return Err("not emitted".into());
+                };
+                let pair = if vs.stage == HwStage::Ms && !emit::mesh_fits(&vs.dxil).map_err(|e| e.to_string())? {
+                    Some(emit::link_mesh(vc, vs, pc, ps).map_err(|e| e.to_string())?
+                        .ok_or("oversized mesh pair did not link")?)
+                } else { None };
+                let (vs, ps) = pair.as_ref().map_or((vs, ps), |(v,p)| (v,p));
+                if validate {
+                    let mut validator = Validator::load(dll.as_deref())?;
+                    validator.validate(&mut vs.dxil.clone())?;
+                    validator.validate(&mut ps.dxil.clone())?;
                 }
-                .map(|_| "pipeline created".to_owned())
-                .unwrap_or_else(|e| e),
-                _ => "not emitted".to_owned(),
-            };
+                if vs.stage == HwStage::Ms { host.mesh_pipeline(vs, ps).map(drop) }
+                else { host.pipeline(vs, ps).map(drop) }
+            })();
+            let made = made.map(|_| "validated; pipeline created".to_owned()).unwrap_or_else(|e| e);
             println!("pair {v} + {p}: {made}");
         }
     }
@@ -551,7 +565,7 @@ fn translate(
     // has them (`.cdxil`), to work on a translator gap offline
     let dump = std::env::var_os("VICTORY_FAIL_DUMP");
     let before: Option<BTreeMap<String, usize>> = dump.as_ref().map(|_| t.failed.iter().map(|(k, v)| (k.clone(), v.0)).collect());
-    translate_programs(&container, programs, &example, t, checks);
+    translate_programs(&container, &bytes, programs, &example, t, checks);
     if let (Some(dir), Some(before)) = (dump, before) {
         for (reason, (n, _)) in &t.failed {
             let was = before.get(reason).copied().unwrap_or(0);
@@ -564,9 +578,11 @@ fn translate(
     }
 }
 
-fn translate_programs(container: &Container, programs: Vec<NativeProgram>, example: &dyn Fn() -> String, t: &mut Tally, checks: &mut Checks) {
+fn translate_programs(container: &Container, bytes: &[u8], programs: Vec<NativeProgram>, example: &dyn Fn() -> String, t: &mut Tally, checks: &mut Checks) {
+    let has_geometry = programs.iter().any(|p| p.stage == HwStage::Gs);
     for p in programs {
         t.programs += 1;
+        if p.stage == HwStage::Es && has_geometry { t.geometry_exports += 1; }
         match victory_shader::spill::build(&p) {
             Ok(program) => {
                 t.translated += 1;
@@ -632,7 +648,7 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
                         Ok(shader) => {
                             census_line(&label(), &p, &program, &shader);
                             *counter(t, p.stage, 1) += 1;
-                            check(shader, t, checks, label);
+                            check(shader, bytes, t, checks, label);
                         }
                         Err(ShaderError::Unsupported { offset, what }) => t
                             .fail(format!("emit: {what}"), || {
@@ -701,12 +717,13 @@ fn census_line(label: &str, native: &NativeProgram, p: &ir::Program, shader: &em
 /// Validates an emitted shader if asked to.
 fn check(
     mut shader: emit::HostShader,
+    container: &[u8],
     t: &mut Tally,
     checks: &mut Checks,
     label: impl Fn() -> String,
 ) {
     if let Some(keep) = &checks.keep {
-        lock(keep).push((label(), shader.clone()));
+        lock(keep).push((label(), shader.clone(), container.to_vec()));
     }
     // With `--list`: a hash of the module and of what the host binds for it,
     // to show which shaders a change to the translator touches.
@@ -726,6 +743,12 @@ fn check(
             format!("{dir}/{}.dxil", &name[name.len().saturating_sub(100)..]),
             &shader.dxil,
         );
+    }
+    if shader.stage == HwStage::Ms && !emit::mesh_fits(&shader.dxil).unwrap_or(true) {
+        match emit::link_mesh_alone(container, &shader) {
+            Ok(Some(linked)) => { t.ms_linked += 1; shader = linked; }
+            other => t.fail(format!("mesh depth-only linking failed: {other:?}"), &label),
+        }
     }
     if let Some((h, stub_ps)) = &checks.host {
         let made = match shader.stage {

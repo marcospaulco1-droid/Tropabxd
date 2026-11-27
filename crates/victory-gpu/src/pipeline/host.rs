@@ -676,18 +676,36 @@ impl HostPipeline {
             false
         };
         let state = g.describe();
-        if mesh.is_some() {
-            // "triangles": the stream names its topology since it did not
-            // load from the library without one (see `mesh_pipeline`); a
-            // new name keeps such entries, stored before, from being
-            // looked up again.
+        if let Some(ms) = mesh {
+            let tm = &ms.translated()?.host;
+            let pair = if victory_shader::emit::mesh_fits(&tm.dxil).ok()? {
+                None
+            } else {
+                let result = match find("pixel") {
+                    Some(ps) => victory_shader::emit::link_mesh(&ms.container, tm, &ps.container, &ps.translated()?.host)
+                        .map(|p| p.map(|(m, p)| (m, Some(p)))),
+                    None => victory_shader::emit::link_mesh_alone(&ms.container, tm).map(|m| m.map(|m| (m, None))),
+                };
+                match result {
+                    Ok(Some(pair)) => Some(pair),
+                    other => {
+                        tracing::warn!(?other, ?shaders, "mesh outputs over 32 KiB: linking failed");
+                        return None;
+                    }
+                }
+            };
+            let bytecode = |dxil: &[u8]| D3D12_SHADER_BYTECODE {
+                pShaderBytecode: dxil.as_ptr().cast(), BytecodeLength: dxil.len(),
+            };
+            let (ms_code, ps_code) = match &pair {
+                Some((m, p)) => (bytecode(&m.dxil), p.as_ref().map_or(code(1), |p| bytecode(&p.dxil))),
+                None => (code(0), code(1)),
+            };
             let name = super::library::name(
-                "mesh triangles",
-                &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1))],
-                &state,
+                "mesh triangles", &root_blob,
+                &[&code_bytes(&ms_code), &code_bytes(&ps_code)], &state,
             );
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, depth_bounds, &name) {
+            let pso = match mesh_pipeline(&host.device, &root, ms_code, ps_code, g, depth_bounds, &name) {
                 Ok(pso) => pso,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline refused");
