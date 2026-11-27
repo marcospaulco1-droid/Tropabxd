@@ -1115,8 +1115,14 @@ fn paired_lds_initialization_handles_an_inactive_corner() {
     assert_eq!(lower::test_lds_inits(&program, 64), vec![(0, 0), (1, u32::MAX)]);
     let was = lower::TEST_LDS_INIT.replace(true);
     let shader = paired(&native);
+    let bytes = crate::dxbc::build(&[]);
+    let container = super::Container::parse(&bytes).unwrap();
+    let old_wave = lower::TEST_HOST_WAVE.replace(Some(32));
+    let wide = super::widen(&container, &native, &program, false, false).expect("split-wave fixture").0;
+    lower::TEST_HOST_WAVE.set(old_wave);
     lower::TEST_LDS_INIT.set(was);
     let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for shader in [shader, wide] {
     for mask in [u64::MAX, u64::MAX - 1, (1u64 << 1) | (1u64 << 33)] {
         let active: Vec<u32> = (0..64).filter(|&n| mask & (1u64 << n) != 0).collect();
         let (min, max) = (active[0] + 7, active[active.len() - 1] + 7);
@@ -1127,6 +1133,7 @@ fn paired_lds_initialization_handles_an_inactive_corner() {
         same_as_console(&got, &want);
     }
     eprintln!("ran on hardware: LDS min/max with active, inactive and sparse corner masks");
+    }
 }
 
 // ---- the paired form: a host wave of 32 for each console wave, two lanes a thread ----

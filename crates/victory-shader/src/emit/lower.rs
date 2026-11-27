@@ -4296,15 +4296,15 @@ impl<'a> Lower<'a> {
         #[cfg(test)]
         let enabled = enabled || TEST_LDS_INIT.get();
         let StageIo::Cs(cs) = self.x.native.io else { return };
-        // Restrict the workaround to one paired console wave. Multi-wave ordering
+        // Restrict the workaround to one console wave. Multi-wave ordering
         // and the title's original conditional stores need separate validation.
-        if !enabled || self.twin.is_none() || cs.threads.iter().product::<u32>() != 64 || self.s.mesh.is_some() {
+        if !enabled || !self.x.native.wave64 || host_max_wave() != 32 || cs.threads.iter().product::<u32>() != 64 || self.s.mesh.is_some() {
             return;
         }
         let inits = lds_init::lds_init_hoists(self.x.p, cs.lds_bytes() / 4);
         if inits.is_empty() { return; }
         if std::env::var_os("VICTORY_WAVE_WHY").is_some_and(|v| v == "1") {
-            eprintln!("LDS-INIT paired single-wave accumulators={inits:?}");
+            eprintln!("LDS-INIT paired={} single-wave accumulators={inits:?}", self.twin.is_some());
         }
         let entry = self.s.entry;
         let lds = self.s.lds();
