@@ -5781,8 +5781,8 @@ impl<'a> Lower<'a> {
                 self.write_i(inst, r, None)?;
             }
             _ => {
-                // `ds_bpermute_b32`: each lane reads the lane its address names, which gives
-                // its data, or 0 outside EXEC
+                // RDNA2 bpermute addresses only the destination lane's 32-lane half.
+                // An inactive source lane supplies zero.
                 let Fields::Ds {
                     dst: Some(Operand::Vector { reg, .. }),
                     addr: Some(addr),
@@ -5809,7 +5809,9 @@ impl<'a> Lower<'a> {
                     };
                     Ok((from, x, guard))
                 })?;
-                let read = [pick(self, x_lo, x_hi, from_lo), pick(self, x_lo, x_hi, from_hi)];
+                let from_lo = self.s.m.bin(c, Bin::And, from_lo, k31);
+                let from_hi = self.s.m.bin(c, Bin::And, from_hi, k31);
+                let read = [self.read_lane(x_lo, from_lo), self.read_lane(x_hi, from_hi)];
                 let guards = [g_lo, g_hi];
                 let reg = *reg;
                 self.both(|l| {

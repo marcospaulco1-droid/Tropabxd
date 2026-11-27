@@ -1017,7 +1017,8 @@ fn paired_lanes_permute_shift_and_write_lanes_of_both_halves() {
         .flat_map(|n| {
             let shifted = if matches!(n >> 4, 1 | 2) && n & 15 != 0 { x(n - 1) } else { 1000 };
             let swizzled = x(n & 32 | (n & 31) ^ 16);
-            [x(63 - n), shifted, swizzled, if n == 45 { s0 } else { n }]
+            // RDNA2 DS permutes stay inside each 32-lane half, unlike readlane.
+            [x((n & 32) | ((63 - n) & 31)), shifted, swizzled, if n == 45 { s0 } else { n }]
         })
         .collect();
     let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -1038,6 +1039,40 @@ fn paired_lanes_or_a_wave_inside_a_lane_branch() {
         }
     }
     eprintln!("ran on the hardware device: the OR of both halves in every case");
+}
+
+#[test]
+fn paired_bpermute_respects_half_offsets_and_inactive_sources() {
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for offset in [0, 4, 128, 252] {
+        let mut w = vec![
+            vop2(0x25, 1, LIT, 0), 1000,
+            vop2(0x26, 2, k(63), 0),
+            vop2(0x1A, 2, k(2), 2),
+            vop1(0x01, 3, LIT), 0xCAFE_BABE,
+            sop1(0x24, 12, 0), // Save EXEC and intersect with root s[0:1].
+        ];
+        w.extend(ds(0xB3, 3, 2, 1, offset));
+        w.push(sop1(0x04, EXEC, 12));
+        w.extend(stores([3, 3, 3, 3]));
+        let shader = paired(&native_with(&w, true, 64, 0));
+        for mask in [u64::MAX, 0xAAAA_AAAA_5555_5555, 0x8000_0001_0000_0001, 0] {
+            let want: Vec<u32> = (0..64u32).flat_map(|lane| {
+                let source = (lane & 32) | (((63 - lane) + offset / 4) & 31);
+                let value = if mask & (1u64 << lane) == 0 {
+                    0xCAFE_BABE
+                } else if mask & (1u64 << source) == 0 {
+                    0
+                } else {
+                    1000 + source
+                };
+                [value; 4]
+            }).collect();
+            let Some(got) = run_paired(&shader, [mask as u32, (mask >> 32) as u32, 0, 0], 256) else { return };
+            same_as_console(&got, &want);
+        }
+    }
+    eprintln!("ran on the hardware device: 16 bpermute offset/mask cases, both RDNA2 halves");
 }
 
 #[test]
