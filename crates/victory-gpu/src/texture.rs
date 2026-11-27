@@ -394,6 +394,20 @@ fn fill_unlocked() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_FILL").is_none_or(|v| v != "0"))
 }
 
+/// Frames between retries of a partly mapped streamed texture. The default
+/// preserves the original 30-frame throttle; a smaller value lets newly
+/// mapped mip pages appear sooner at a bounded CPU/hash cost.
+fn partial_retry_frames() -> u64 {
+    static RETRY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *RETRY.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_RETRY_FRAMES")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(30)
+    })
+}
+
 /// Since the last frame-rate line, with [`no_wait`]: refreshes that read
 /// through the kernel because title memory was being remapped, and those
 /// left for the next refresh because a page was not there; staging buffers
@@ -1350,11 +1364,11 @@ impl Staging {
             // there, the usual state while it streams in. Read through the
             // copy, which stands unmapped pages (zeros), and upload what
             // is there; nothing at all mapped changes nothing.
-            // shortcut: read again at most every 30 frames (reading around
-            // unmapped pages is slow, and nothing tells us when pages
-            // arrive): a mip that streams in shows up to 30 frames late.
+            // shortcut: read again at most every retry interval (reading
+            // around unmapped pages is slow, and nothing tells us when
+            // pages arrive): a mip that streams in can otherwise lag.
             let frame = crate::frame::current();
-            if !exact && last.partial.is_some_and(|at| frame < at + 30) {
+            if !exact && last.partial.is_some_and(|at| frame < at + partial_retry_frames()) {
                 return 0;
             }
             last.partial = Some(frame);
