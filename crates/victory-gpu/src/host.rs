@@ -8992,6 +8992,7 @@ impl Host {
     ) -> Option<bool> {
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
+        #[cfg(feature = "diagnostics")]
         if crate::capture::wanted(frame) {
             tracing::info!(
                 frame,
