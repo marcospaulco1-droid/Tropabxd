@@ -750,6 +750,10 @@ pub(crate) static HEAP_TEXTURES_WAITING: AtomicU64 = AtomicU64::new(0);
 /// Passes that made no texture because the card had no room
 /// (`crate::resource::room`), for the memory line.
 pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
+/// The base and effective byte budgets of the latest indexed-texture pass.
+/// The latter includes residency's commit-pressure cap, so queue reports can
+/// distinguish a CPU admission limit from unavailable texture memory.
+pub(crate) static HEAP_TEXTURE_STAGE_BUDGET: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
 /// Frames after a whole upload of a texture picked by index at which its
 /// memory is looked at again, each counted from the look before.
@@ -2675,7 +2679,7 @@ impl State {
         };
         // Apply the shared frame ceiling after early-pass and catch-up budgets.
         // A bake samples its inputs immediately and cannot retry that draw.
-        let bytes_at_most = if required || asked.is_some() {
+        let effective_bytes_at_most = if required || asked.is_some() {
             bytes_at_most
         } else {
             crate::residency::prefetch_limit(
@@ -2686,6 +2690,8 @@ impl State {
                 crate::texture::live_staging_bytes(),
             )
         };
+        HEAP_TEXTURE_STAGE_BUDGET[0].store(bytes_at_most, Ordering::Relaxed);
+        HEAP_TEXTURE_STAGE_BUDGET[1].store(effective_bytes_at_most, Ordering::Relaxed);
 
         let began = std::time::Instant::now();
         if sync.is_none() {
@@ -2693,7 +2699,7 @@ impl State {
         }
         let mut served = true;
         for (index, write) in due {
-            if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
+            if SPENT.load(Ordering::Relaxed) >= effective_bytes_at_most || began.elapsed() > span {
                 served = false;
                 break;
             }
