@@ -361,6 +361,14 @@ fn dump_on() -> bool {
     *ON.get_or_init(|| folder().is_some() && crate::switch::on("VICTORY_DUMP_TARGETS"))
 }
 
+fn color_target(d: &D3D12_RESOURCE_DESC) -> bool {
+    (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+        && d.Width == 33 && d.Height == 33 && d.DepthOrArraySize == 33)
+        || (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            && d.Width >= 1280 && d.Height >= 720
+            && matches!(d.Format.0, 2 | 10 | 24 | 26 | 28 | 29))
+}
+
 /// Notes a title texture the frame being built renders to or writes.
 pub(crate) fn note_target(resource: crate::object::This) {
     if resource.is_null() || !dump_on() || !listed(crate::queue::presented() + 1) {
@@ -370,6 +378,15 @@ pub(crate) fn note_target(resource: crate::object::This) {
     if !targets.iter().any(|&(r, _)| r == resource as usize)
         && let Some(copy) = crate::resource::host_copy(resource)
     {
+        static COLOR_ONLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *COLOR_ONLY.get_or_init(|| crate::switch::on("VICTORY_DUMP_COLOR_TARGETS")) {
+            // Inspect before retaining the resource: unrelated volumes can
+            // otherwise pin gigabytes while diagnosing a final color pass.
+            let desc = unsafe { copy.texture.GetDesc() };
+            if !color_target(&desc) {
+                return;
+            }
+        }
         targets.push((resource as usize, copy));
     }
 }
@@ -894,6 +911,27 @@ pub(crate) fn recent_levels() -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn color_capture_keeps_luts_and_screen_targets_without_fog_volumes() {
+        use super::*;
+        let mut d = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+            Width: 33, Height: 33, DepthOrArraySize: 33,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ..Default::default()
+        };
+        assert!(color_target(&d));
+        d.Width = 160; d.Height = 90; d.DepthOrArraySize = 68;
+        assert!(!color_target(&d));
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = 2560; d.Height = 1440; d.DepthOrArraySize = 1;
+        assert!(color_target(&d));
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.Width = 3840; d.Height = 2160;
+        assert!(color_target(&d));
+        d.Format = DXGI_FORMAT_D32_FLOAT;
+        assert!(!color_target(&d));
+    }
     #[test]
     fn crc_matches_the_png_check_value() {
         assert_eq!(super::crc32(b"IEND"), 0xae42_6082);
