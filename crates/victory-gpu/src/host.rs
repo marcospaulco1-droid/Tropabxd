@@ -8992,6 +8992,29 @@ impl Host {
     ) -> Option<bool> {
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
+        if crate::capture::wanted(frame) {
+            tracing::info!(
+                frame,
+                width = desc.Width,
+                height = desc.Height,
+                format = desc.Format.0,
+                mip_levels = desc.MipLevels,
+                samples = desc.SampleDesc.Count,
+                overlay = overlay.is_some(),
+                "captured present source (not internal world resolution)"
+            );
+            if let Some((over, _)) = overlay {
+                // SAFETY: the caller retains this live overlay for the present.
+                let over_desc = unsafe { over.GetDesc() };
+                tracing::info!(
+                    frame,
+                    width = over_desc.Width,
+                    height = over_desc.Height,
+                    format = over_desc.Format.0,
+                    "captured present overlay"
+                );
+            }
+        }
         let planes = overlay.and_then(|(over, over_state)| {
             // SAFETY: a live overlay resource.
             let over_desc = unsafe { over.GetDesc() };
