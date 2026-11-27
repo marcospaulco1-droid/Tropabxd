@@ -80,6 +80,22 @@ use crate::shadow::Shadow;
 const COPIES: u32 = (1 << 12) - 1;
 /// A directory page.
 const PAGE: u64 = 1 << 16;
+
+/// `VICTORY_MEMORY_SYNC_SELECTIVE=1` keeps the legacy all-copy path off by
+/// default, but lets a candidate run refresh only the copies named by its
+/// dispatches (plus copies reached through fault notes).  This is isolated
+/// from the stable profile because stale pointer-reached copies still need
+/// visual A/B validation before promotion.
+fn sync_selective() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_MEMORY_SYNC_SELECTIVE").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("title memory by address: selective copy refresh enabled (VICTORY_MEMORY_SYNC_SELECTIVE=1)");
+        }
+        on
+    })
+}
 /// An arena's bytes.
 const ARENA: u64 = 64 << 20;
 /// What is compared at a time.
@@ -171,6 +187,9 @@ struct Memory {
     open: std::collections::HashSet<usize>,
     /// Pages taken from faults.
     faulted: usize,
+    /// Copy indices reached through pointer fault notes.  The stable path
+    /// only needs the count above for metrics; selective sync uses this list.
+    faulted_copies: Vec<usize>,
     /// Per host view heap (by address): the first slot of its run, and how
     /// many copies have their view there.
     heaps: HashMap<usize, (u32, u32)>,
@@ -250,6 +269,7 @@ impl Memory {
             free: Vec::new(),
             open: Default::default(),
             faulted: 0,
+            faulted_copies: Vec::new(),
             heaps: HashMap::new(),
             frame: u64::MAX,
             refused: Default::default(),
@@ -676,10 +696,16 @@ impl Memory {
         pages.sort_unstable();
         let mut made = 0;
         for &page in &pages {
-            if made < FAULTS && self.faulted < FAULTS_ALL && self.copy_of(page).is_none() && self.map(page) {
-                made += 1;
-                self.faulted += 1;
-                self.bring(page, page + 1);
+            let before = self.copy_of(page);
+            if let Some(copy) = before.or_else(|| self.map(page).then(|| self.copy_of(page)).flatten()) {
+                if !self.faulted_copies.contains(&copy) {
+                    self.faulted_copies.push(copy);
+                }
+                if made < FAULTS && self.faulted < FAULTS_ALL && before.is_none() {
+                    made += 1;
+                    self.faulted += 1;
+                    self.bring(page, page + 1);
+                }
             }
         }
         self.stats.faults += pages.len() as u64;
@@ -706,7 +732,7 @@ impl Memory {
     /// The structures named in a list's upload memory around `address`
     /// (instances of a top-level build: a structure's address is their last
     /// 8 bytes): the first page of each.
-    fn named_in_upload(&mut self, address: u64) {
+    fn named_in_upload(&mut self, address: u64, selected: &mut Vec<usize>) {
         let Some((from, len)) = crate::upload::block(address as usize) else {
             return;
         };
@@ -717,6 +743,9 @@ impl Memory {
         for &word in words {
             if word & 0xFF == 0 && (1 << 32..1 << 37).contains(&word) && seen.insert(word / PAGE) && self.map(word / PAGE) {
                 let page = word / PAGE;
+                if let Some(copy) = self.copy_of(page) {
+                    selected.push(copy);
+                }
                 self.bring(page, page + 1);
             }
         }
@@ -743,12 +772,27 @@ impl Memory {
 
     /// Every copy is brought up to date when `list` is submitted, after what
     /// it deferred so far (once until a copy of the title's intervenes).
-    fn bring_up(&self, list: &HostList) {
+    fn bring_up(&self, list: &HostList, selected: Option<&[usize]>) {
         let (start, len) = self.directory.1.span();
         self.directory.1.refresh(list, start, len);
-        for shadow in &self.copies {
-            let (start, len) = shadow.span();
-            shadow.refresh(list, start, len);
+        match selected {
+            None => {
+                for shadow in &self.copies {
+                    let (start, len) = shadow.span();
+                    shadow.refresh(list, start, len);
+                }
+            }
+            Some(selected) => {
+                let mut seen = std::collections::HashSet::new();
+                for &n in selected {
+                    let Some(shadow) = self.copies.get(n) else { continue };
+                    if !seen.insert(n) || !list.first_use((Arc::as_ptr(shadow) as usize) | 1) {
+                        continue;
+                    }
+                    let (start, len) = shadow.span();
+                    shadow.refresh(list, start, len);
+                }
+            }
         }
     }
 
@@ -932,6 +976,12 @@ pub(crate) fn ready(
     // a frame with the same arguments.
     const READ: usize = usize::MAX - 0x6d;
     let named = |kind: usize, at: u64| list.first_use(usize::MAX - (kind << 26) - (at / PAGE) as usize);
+    let mut selected = Vec::new();
+    let remember_page = |m: &Memory, page: u64, selected: &mut Vec<usize>| {
+        if let Some(copy) = m.copy_of(page) {
+            selected.push(copy);
+        }
+    };
     // A title address in two constants (low dword, then bits 32 to 39), or
     // in one in 256-byte units (the builder's alone). A constant that only
     // looks like one names memory nothing reads; one that is not the title's
@@ -946,12 +996,14 @@ pub(crate) fn ready(
             let at = u64::from(c) | u64::from(high) << 32;
             if named(1, at) {
                 m.ready(at, 1);
+                remember_page(m, at / PAGE, &mut selected);
             }
         }
         if builds && (0x0100_0000..0x2000_0000).contains(&c) {
             let at = u64::from(c) << 8;
             if named(1, at) {
                 m.ready(at, 1);
+                remember_page(m, at / PAGE, &mut selected);
             }
         }
     }
@@ -976,6 +1028,7 @@ pub(crate) fn ready(
                     {
                         held.theirs = true;
                     }
+                    remember_page(m, page, &mut selected);
                 }
                 m.bring(at / PAGE, (at + len - 1) / PAGE + 1);
             }
@@ -984,7 +1037,9 @@ pub(crate) fn ready(
                     m.land(at);
                 }
             });
-            m.bring_up(list);
+            if !sync_selective() {
+                m.bring_up(list, None);
+            }
         }
         if builds && written.contains(&at) && list.first_use(usize::MAX - (4 << 33) - (at >> 2 & 0x7FFF_FFFF) as usize) {
             if let Some((start, len)) = crate::shadow::in_buffer(at, 1)
@@ -1003,6 +1058,7 @@ pub(crate) fn ready(
                 }
                 let before = held(m);
                 m.ready(at, BUILT);
+                remember_page(m, at / PAGE, &mut selected);
                 came[1] += held(m).saturating_sub(before);
             }
         }
@@ -1013,11 +1069,13 @@ pub(crate) fn ready(
         match crate::shadow::in_buffer(at, 1) {
             Some(_) => {
                 m.ready(at, 1);
-                m.named_in_upload(at);
+                remember_page(m, at / PAGE, &mut selected);
+                m.named_in_upload(at, &mut selected);
                 came[3] += held(m).saturating_sub(before);
             }
             None => {
                 m.ready(at, if builds { VIEW } else { PAGE });
+                remember_page(m, at / PAGE, &mut selected);
                 came[2] += held(m).saturating_sub(before);
             }
         }
@@ -1051,7 +1109,12 @@ pub(crate) fn ready(
     // half of them, run light-8).
     let first_read = list.first_use(READ);
     if list.first_use(usize::MAX - (6 << 33) - m.copies.len()) {
-        m.bring_up(list);
+        selected.extend(m.faulted_copies.iter().copied());
+        if sync_selective() {
+            m.bring_up(list, Some(&selected));
+        } else {
+            m.bring_up(list, None);
+        }
     }
     if first_read {
         list.keep(&m.faults.0);
