@@ -1776,8 +1776,26 @@ impl HostHeap {
             if enough {
                 self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
             }
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(n, "no free dynamic descriptor slots: a table is not made"));
+            // Sample failures geometrically: scanning the pool on every failed
+            // draw would make exhaustion itself much more expensive.
+            static FAILURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let failures = FAILURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if failures.is_power_of_two() {
+                let free = self.free.load(std::sync::atomic::Ordering::Relaxed);
+                let mut longest_free = 0usize;
+                let mut consecutive = 0usize;
+                for occupied in taken.iter() {
+                    consecutive = if *occupied { 0 } else { consecutive + 1 };
+                    longest_free = longest_free.max(consecutive);
+                }
+                tracing::warn!(
+                    n, failures, free, longest_free,
+                    capacity = self.dynamic, cursor,
+                    fragmented = free >= n as u32 && longest_free < n,
+                    heap = ?std::ptr::from_ref(self),
+                    "no free dynamic descriptor slots: a table is not made"
+                );
+            }
             #[cfg(feature = "diagnostics")]
             {
                 use crate::copystat::{C, add};
