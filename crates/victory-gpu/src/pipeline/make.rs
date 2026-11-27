@@ -154,6 +154,9 @@ impl Pending {
 /// not translate, else "refused" or "being made"; `None` if it has one.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn missing(p: &Pending) -> Option<String> {
+    if let Some(reason) = p.left_out {
+        return Some(reason.to_owned());
+    }
     match p.made.get() {
         Some(Some(_)) => None,
         None => Some("being made".into()),
@@ -558,6 +561,17 @@ fn drained() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn omitted_pipeline_is_not_reported_as_compiling() {
+        let mut p = Pending::new(Vec::new(), None);
+        assert_eq!(missing(&p).as_deref(), Some("being made"));
+        p.left_out = Some("ray activation shader without BVH, left out");
+        assert_eq!(missing(&p).as_deref(), p.left_out);
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        assert!(p.made.get().is_none());
+    }
 
     #[test]
     fn worker_count_follows_the_processors_and_the_switch() {
