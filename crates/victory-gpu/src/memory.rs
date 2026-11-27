@@ -700,15 +700,19 @@ impl Memory {
         pages.sort_unstable();
         let mut made = 0;
         for &page in &pages {
-            let before = self.copy_of(page);
-            if let Some(copy) = before.or_else(|| self.map(page).then(|| self.copy_of(page)).flatten()) {
+            if self.copy_of(page).is_none() {
+                // Enforce the fault budget before allocating, not merely
+                // before counting and uploading an already allocated page.
+                if made >= FAULTS || self.faulted >= FAULTS_ALL || !self.map(page) {
+                    continue;
+                }
+                made += 1;
+                self.faulted += 1;
+                self.bring(page, page + 1);
+            }
+            if let Some(copy) = self.copy_of(page) {
                 if !self.faulted_copies.contains(&copy) {
                     self.faulted_copies.push(copy);
-                }
-                if made < FAULTS && self.faulted < FAULTS_ALL && before.is_none() {
-                    made += 1;
-                    self.faulted += 1;
-                    self.bring(page, page + 1);
                 }
             }
         }
@@ -1119,13 +1123,13 @@ pub(crate) fn ready(
     // written over by the arena's first upload: in frames that stream much in
     // half of them, run light-8).
     let first_read = list.first_use(READ);
-    if list.first_use(usize::MAX - (6 << 33) - m.copies.len()) {
+    if sync_selective() {
+        // A later dispatch can name an existing copy without increasing
+        // copies.len(). bring_up deduplicates by copy within the list.
         selected.extend(m.faulted_copies.iter().copied());
-        if sync_selective() {
-            m.bring_up(list, Some(&selected));
-        } else {
-            m.bring_up(list, None);
-        }
+        m.bring_up(list, Some(&selected));
+    } else if list.first_use(usize::MAX - (6 << 33) - m.copies.len()) {
+        m.bring_up(list, None);
     }
     if first_read {
         list.keep(&m.faults.0);
