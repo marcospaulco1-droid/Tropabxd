@@ -107,6 +107,7 @@ pub(crate) fn remapped(at: usize, len: usize) {
 pub(crate) struct Target {
     pub(crate) copy: Arc<crate::resource::HostTexture>,
     layout: victory_formats::texture::Layout,
+    kind: Option<(u64, u32, u32)>,
     ticket: Arc<Ticket>,
 }
 
@@ -116,9 +117,10 @@ impl Target {
         let copy = crate::resource::host_copy(resource)?;
         let _mapping = crate::watch::title_memory_reading();
         let (layout, at, size) = crate::resource::title_texture(resource)?;
+        let kind = crate::resource::texture_kind(resource);
         let end = at.checked_add(size).filter(|&end| at != 0 && end > at)?;
         let ticket = track(resource as usize, at, end);
-        Some(Self { copy, layout, ticket })
+        Some(Self { copy, layout, kind, ticket })
     }
 
     pub(crate) fn owner(&self) -> usize { self.ticket.owner }
@@ -131,6 +133,7 @@ pub(crate) struct Back {
     rows: Vec<u32>,
     mips: u32,
     layout: victory_formats::texture::Layout,
+    kind: Option<(u64, u32, u32)>,
     ticket: Arc<Ticket>,
 }
 
@@ -194,7 +197,7 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
         // SAFETY: an open list; the texture is in the copy-source state.
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
-    Some(Back { buffer, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
+    Some(Back { buffer, footprints, rows, mips, layout: target.layout, kind: target.kind, ticket: target.ticket })
 }
 
 /// Once the list has run, tile its texels back into the same title allocation.
@@ -233,7 +236,7 @@ pub(crate) fn land(back: &Back) {
         let linear = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), len) };
         if let Err(e) = back.layout.tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize) {
             static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
+            ONCE.call_once(|| tracing::warn!(?e, ?back.kind, mip, slice, "a texture copied back could not be tiled"));
             // SAFETY: mapped above.
             unsafe { back.buffer.Unmap(0, None) };
             return;
