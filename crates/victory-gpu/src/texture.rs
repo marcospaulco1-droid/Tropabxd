@@ -1369,6 +1369,8 @@ impl Staging {
             // pages arrive): a mip that streams in can otherwise lag.
             let frame = crate::frame::current();
             if !exact && last.partial.is_some_and(|at| frame < at + partial_retry_frames()) {
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::add(crate::copystat::C::TexPartialDeferred, 1);
                 return 0;
             }
             last.partial = Some(frame);
@@ -1513,7 +1515,17 @@ impl Staging {
             self.judged[0].store(judged[0], Relaxed);
             self.judged[1].store(judged[1], Relaxed);
             let held = self.held_levels(judged);
-            self.detiled.store(held, Relaxed);
+            let previous = self.detiled.swap(held, Relaxed);
+            #[cfg(feature = "diagnostics")]
+            {
+                use crate::copystat::{C, add};
+                let lost = previous & !held;
+                add(C::TexMipsGained, (held & !previous).count_ones() as u64);
+                add(C::TexMipsLost, lost.count_ones() as u64);
+                add(C::TexMipLossEvents, u64::from(lost != 0));
+            }
+            #[cfg(not(feature = "diagnostics"))]
+            let _ = previous;
             held
         } else {
             u32::MAX

@@ -39,6 +39,11 @@ pub(crate) enum C {
     TexChanged,
     /// Changes of guarded textures the hash found and the guard did not see.
     TexHot,
+    /// Changes in the mip mask during detiling, not GPU residency changes.
+    TexMipsGained,
+    TexMipsLost,
+    TexMipLossEvents,
+    TexPartialDeferred,
     /// Frames presented since the last line (what the line divides by).
     Frames,
     /// Calls of list methods that record into a host list, and the
@@ -1176,6 +1181,13 @@ pub(crate) fn log(frames: f64) {
         mb(c[C::TexHashed as usize]),
         mb(c[C::TexChanged as usize]),
         c[C::TexHot as usize],
+    );
+    tracing::info!(
+        "texture staging per frame: {:.1} mip levels gained, {:.1} lost in {:.1} detiles; {:.1} partial refreshes deferred by retry interval",
+        c[C::TexMipsGained as usize],
+        c[C::TexMipsLost as usize],
+        c[C::TexMipLossEvents as usize],
+        c[C::TexPartialDeferred as usize],
     );
     tracing::info!(
         "recording per frame ({frames:.0} frames): {:.0} list calls {:.1} ms (all recording \
