@@ -222,6 +222,10 @@ struct Stats {
     /// view, a structure named in upload memory.
     came: [u64; 4],
     micros: u64,
+    /// Candidate-only selective synchronization telemetry. Keeping the
+    /// requested and refreshed counts separate exposes an over-broad selector.
+    selective_unique: u64,
+    selective_refreshed: u64,
 }
 
 // SAFETY: the mappings are of memory the struct owns; all access is under
@@ -772,7 +776,7 @@ impl Memory {
 
     /// Every copy is brought up to date when `list` is submitted, after what
     /// it deferred so far (once until a copy of the title's intervenes).
-    fn bring_up(&self, list: &HostList, selected: Option<&[usize]>) {
+    fn bring_up(&mut self, list: &HostList, selected: Option<&[usize]>) {
         let (start, len) = self.directory.1.span();
         self.directory.1.refresh(list, start, len);
         match selected {
@@ -786,9 +790,14 @@ impl Memory {
                 let mut seen = std::collections::HashSet::new();
                 for &n in selected {
                     let Some(shadow) = self.copies.get(n) else { continue };
-                    if !seen.insert(n) || !list.first_use((Arc::as_ptr(shadow) as usize) | 1) {
+                    if !seen.insert(n) {
                         continue;
                     }
+                    self.stats.selective_unique += 1;
+                    if !list.first_use((Arc::as_ptr(shadow) as usize) | 1) {
+                        continue;
+                    }
+                    self.stats.selective_refreshed += 1;
                     let (start, len) = shadow.span();
                     shadow.refresh(list, start, len);
                 }
@@ -809,7 +818,7 @@ impl Memory {
             "title memory by address: {} pages ({} MB) in {} arenas, {} copies in all; per frame {:.0} dispatches that read, {:.0} that build, \
              {:.1} pages that had no copy, {:.1} pages turned down, {:.1} results brought back; {:.0} pages looked at, {:.1} KB changed, \
              {:.1} packed structures ({} there), {:.2} ms; {} windows; since the last line {} KB of packed structures came and {} of them went, \
-             and pages for constants {}, views written {}, others {}, upload memory {}, faults in all {}",
+             and pages for constants {}, views written {}, others {}, upload memory {}, faults in all {}; selective copies unique {:.0}, refreshed {:.0}",
             self.pages.len(),
             (self.pages.len() as u64 * PAGE) >> 20,
             self.arenas.len(),
@@ -831,7 +840,9 @@ impl Memory {
             s.came[1],
             s.came[2],
             s.came[3],
-            self.faulted
+            self.faulted,
+            s.selective_unique as f64 / frames,
+            s.selective_refreshed as f64 / frames
         );
         self.stats.from = Some((now, self.frame));
     }
