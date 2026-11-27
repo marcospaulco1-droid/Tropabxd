@@ -476,6 +476,8 @@ fn buffer(scene: &Scene, batch: &[Case], base: u64) -> Vec<u32> {
 
 fn expected(scene: &Scene, case: &Case, sort: bool) -> [u32; 4] {
     match case {
+        // Independent hardware contract, not derived from the CPU model.
+        Some((_, 6 | 7, _)) => [u32::MAX; 4],
         Some((n, kind, ray)) => bvh::intersect(&scene.node(*n), *kind, ray, sort),
         None => BEFORE,
     }
