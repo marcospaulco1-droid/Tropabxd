@@ -1085,6 +1085,50 @@ fn paired_lanes_sum_halves_as_the_consoles_tree() {
     eprintln!("ran on the hardware device: the sum {tree:#x} of the console's tree");
 }
 
+#[test]
+fn paired_lds_initialization_handles_an_inactive_corner() {
+    let mut w = vec![
+        vop1(0x01, 4, LIT), 0xCAFE_BABE,
+        vop1(0x01, 5, LIT), 0xCAFE_BABE,
+        sop1(0x24, 14, 0), // Active lanes from s[0:1].
+        vopc(0xC2, k(0), 0),
+        sop1(0x24, 12, VCC), // Only corner lane initializes the original program.
+        vop1(0x01, 1, k(0)),
+        vop1(0x01, 2, 193), // -1
+    ];
+    let mut write = ds(0x0E, 0, 1, 1, 0x0100); // ds_write2: max=0, min=UINT_MAX.
+    write[1] |= 2 << 16;
+    w.extend(write);
+    w.extend([
+        sop1(0x04, EXEC, 12),
+        vop1(0x01, 1, k(0)),
+        vop2(0x25, 3, k(7), 0),
+    ]);
+    w.extend(ds(0x07, 0, 1, 3, 4)); // min
+    w.extend(ds(0x08, 0, 1, 3, 0)); // max
+    w.extend(ds(0x36, 4, 1, 0, 4));
+    w.extend(ds(0x36, 5, 1, 0, 0));
+    w.push(sop1(0x04, EXEC, 14));
+    w.extend(stores([4, 5, 4, 5]));
+    let native = native_with(&w, true, 64, 256);
+    let program = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
+    assert_eq!(lower::test_lds_inits(&program, 64), vec![(0, 0), (1, u32::MAX)]);
+    let was = lower::TEST_LDS_INIT.replace(true);
+    let shader = paired(&native);
+    lower::TEST_LDS_INIT.set(was);
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for mask in [u64::MAX, u64::MAX - 1, (1u64 << 1) | (1u64 << 33)] {
+        let active: Vec<u32> = (0..64).filter(|&n| mask & (1u64 << n) != 0).collect();
+        let (min, max) = (active[0] + 7, active[active.len() - 1] + 7);
+        let want: Vec<u32> = (0..64).flat_map(|n| {
+            if mask & (1u64 << n) != 0 { [min, max, min, max] } else { [0xCAFE_BABE; 4] }
+        }).collect();
+        let Some(got) = run_paired(&shader, [mask as u32, (mask >> 32) as u32, 0, 0], 256) else { return };
+        same_as_console(&got, &want);
+    }
+    eprintln!("ran on hardware: LDS min/max with active, inactive and sparse corner masks");
+}
+
 // ---- the paired form: a host wave of 32 for each console wave, two lanes a thread ----
 
 // Operands as the hardware numbers them: SGPR n is n, VCC 106 (its high dword 107), EXEC 126,

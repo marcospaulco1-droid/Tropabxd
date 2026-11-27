@@ -28,6 +28,15 @@ pub(super) mod intersect;
 /// emitter's state.
 #[path = "rings.rs"]
 mod rings;
+#[path = "lds_init.rs"]
+mod lds_init;
+#[cfg(test)]
+pub(super) use lds_init::lds_init_hoists as test_lds_inits;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_LDS_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 type Why = &'static str;
 
@@ -2471,6 +2480,7 @@ impl<'a> Lower<'a> {
             }
         }
         self.cur = self.s.entry;
+        self.hoist_lds_inits();
         self.find_sections();
         self.inputs()?;
         if self.twin.is_some() {
@@ -4280,12 +4290,34 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// A console wave64 program in host waves of 32: the first console thread of this host wave
-    /// (0, 32, 64, ...; in the paired form 0, 64, 128, ...). A GPU need not give a host wave
-    /// consecutive thread indices (NVIDIA's 8 x 8 groups), so each wave takes the next 32 (64)
-    /// from an LDS counter instead: every thread zeroes it, the group meets, each wave's first
-    /// lane adds 32 (64) and the wave takes what it found. Branch-free, in the entry block,
-    /// which every thread runs.
+    /// Experimental initialization of proven constant LDS accumulators before divergent code.
+    fn hoist_lds_inits(&mut self) {
+        let enabled = std::env::var_os("VICTORY_LDS_INIT_HOIST").is_some_and(|v| v == "1");
+        #[cfg(test)]
+        let enabled = enabled || TEST_LDS_INIT.get();
+        let StageIo::Cs(cs) = self.x.native.io else { return };
+        // Restrict the workaround to one paired console wave. Multi-wave ordering
+        // and the title's original conditional stores need separate validation.
+        if !enabled || self.twin.is_none() || cs.threads.iter().product::<u32>() != 64 || self.s.mesh.is_some() {
+            return;
+        }
+        let inits = lds_init::lds_init_hoists(self.x.p, cs.lds_bytes() / 4);
+        if inits.is_empty() { return; }
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some_and(|v| v == "1") {
+            eprintln!("LDS-INIT paired single-wave accumulators={inits:?}");
+        }
+        let entry = self.s.entry;
+        let lds = self.s.lds();
+        for (word, value) in inits {
+            let (at, value) = (self.s.m.i32(word), self.s.m.i32(value));
+            let ptr = self.s.m.element(entry, lds, at);
+            // All host lanes initialize the same value; atomic stores avoid a write race.
+            let _ = self.s.m.atomic(entry, Rmw::Xchg, ptr, value);
+        }
+        self.group_sync(entry);
+    }
+
+    /// Allocate a consecutive console lane range to each host wave using an LDS counter.
     fn wave_base(&mut self) -> Option<V> {
         let slot = self.halves?;
         if let Some(v) = self.wave_base {
