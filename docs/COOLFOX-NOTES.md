@@ -28,6 +28,15 @@ frame rate. Those require repeatable captures and measured evidence.
 - Water, foam, reflections, and dark-light transitions need per-pass evidence;
   they must not be hidden by quality reductions or skip lists.
 
+## Latest measured direction
+
+The active investigation is resource residency, not a missing offline shader
+translation pass. In a recent warm-cache scene, dynamic scene variants and
+pipeline state could still appear after entering the world, while the dominant
+cost remained title-memory synchronization and texture-refresh work. A change
+is not promoted merely because more detail becomes visible: it must also avoid
+late/corrupted materials and improve the warmed, repeatable measurements.
+
 ## Reproducible comparison protocol
 
 1. Use a clean, committed source tree and one declared hypothesis.
