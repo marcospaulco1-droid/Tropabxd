@@ -25,6 +25,24 @@ O MinLOD residente foi refutado em run quente: zero tradução dentro da cena e
 fila de PSO zerada, mas 6,2 FPS contra 8,5 da base e backlog de textura maior.
 Base mantida: `d21fb693`.
 
+## Framegen e DLSS (opcionais, desligados na medição)
+
+`F7` alterna: nativo, framegen, pedido de DLSS, os dois, e volta ao nativo.
+`VICTORY_FRAMEGEN=1` e `VICTORY_DLSS=1` fazem o mesmo na abertura. Sem esses
+valores, e sem apertar F7, nada muda.
+
+Framegen mostra de novo a imagem que o título já apresentou. Não é Multi
+Frame Generation da NVIDIA e não entra na mediana de FPS. O log nativo
+continua um present do título; frames extras saem numa linha separada.
+
+O pedido de DLSS não troca pixel. O runtime NGX não está ligado nesta árvore
+(o SDK proprietário não entra no repositório). Não existe aqui um “DLSS 5”
+que altere a imagem. Ligar o modo serve para quem acompanha o progresso e
+quer o interruptor pronto; a meta de 30 FPS continua sendo present nativo.
+
+Os testes do pipeline apagam as duas variáveis, salvo um `-Env` explícito
+num teste manual.
+
 ## Protocolo
 
 1. Uma hipótese por árvore commitada.

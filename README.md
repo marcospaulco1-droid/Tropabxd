@@ -37,7 +37,7 @@ quentes.
 | Memória | 64 GB RAM |
 | Sistema | Windows 11 |
 | Saída | 1920x1080, sem escala interna rebaixada |
-| Caminho | NVIDIA Wave32, Series X, sem frame generation ou DLSS |
+| Caminho | NVIDIA Wave32, Series X. Framegen e DLSS existem no menu F7 e ficam desligados |
 | Meta visual | materiais, iluminação e água estáveis antes de otimizar FPS |
 | Meta de desempenho | aproximar 30 FPS nativos com a imagem completa |
 
