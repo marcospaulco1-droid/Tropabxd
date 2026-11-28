@@ -18,3 +18,10 @@ Descreva um subsistema e uma hipótese testável.
   binário, log bruto ou credenciais
 - [ ] Registrei regressões e limitações conhecidas
 
+## Uso de IA
+
+- [ ] Declarei como IA foi usada neste PR, ou marquei “não utilizada”
+- [ ] Validei pessoalmente build, testes e métricas citadas
+- [ ] Removi caminhos locais, dados do jogo, credenciais e conteúdo proprietário
+- [ ] Referenciei autores e commits upstream quando aplicável
+
