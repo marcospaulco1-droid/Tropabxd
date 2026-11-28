@@ -1,5 +1,10 @@
 # CoolFox status and measurement notes
 
+> Update: a resident-MinLOD experiment was rejected after its repeatable warm
+> run: translation was zero in the scene and the pipeline queue cleared, but
+> both frame time and the texture waiting backlog regressed. The unmodified
+> CoolFox base remains the visual baseline.
+
 ## Target
 
 CoolFox is the NVIDIA Wave32 development branch maintained for a native
