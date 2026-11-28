@@ -1,4 +1,24 @@
-# VIctory on an RX 7900 XTX
+# VIctory CoolFox — NVIDIA Wave32 worktree
+
+This is the public source and collaboration branch for the CoolFox NVIDIA
+worktree. It is not the AMD fork described in older inherited sections below,
+and it does not ship a release build, game files, caches, captures, or shader
+archives.
+
+The current visual baseline is the `d21fb693` CoolFox lineage. Full offline
+translation coverage and a warm pipeline library are prerequisites for every
+comparison; late or corrupt materials are presently being investigated as
+resource-residency and title-memory synchronization defects. Read
+[the CoolFox notes](docs/COOLFOX-NOTES.md) and
+[the contribution guide](CONTRIBUTING.md) before proposing a change.
+
+The project does not currently claim console-equivalent output or a fixed FPS.
+Contributors should submit a small, attributable change with tests and warmed
+before/after measurements rather than a bulk fork import.
+
+---
+
+# Inherited fork notes
 
 ## Run the codec_d Windows build
 
