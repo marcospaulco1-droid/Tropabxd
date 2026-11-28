@@ -4,6 +4,15 @@ Repositório público da linha **CoolFox**, voltada a GPUs NVIDIA de 32 lanes.
 O foco é corrigir streaming de texturas, água, materiais, iluminação e
 estabilidade sem reduzir resolução, mip, geometria ou efeitos para maquiar FPS.
 
+## Objetivo principal
+
+O objetivo da CoolFox é alcançar, em hardware NVIDIA, a execução nativa do
+perfil **Xbox Series X**: mesma classe de recursos visuais, materiais,
+iluminação, água, geometria e comportamento de streaming, apresentada em
+1920x1080 neste ambiente de teste. A meta de desempenho é aproximar 30 FPS
+nativos com a imagem completa; frame generation, DLSS, redução interna de
+resolução, de mip ou de efeitos não contam como conclusão desse objetivo.
+
 ## Estado atual
 
 A referência visual é a CoolFox `d21fb693`. O inventário offline de shaders
