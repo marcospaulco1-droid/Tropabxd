@@ -1,19 +1,20 @@
-## Scope
+## Hipótese e escopo
 
-Describe one subsystem and one hypothesis.
+Descreva um subsistema e uma hipótese testável.
 
-## Evidence
+## Ambiente e evidência
 
-| Build | Scene | Cache / PSO state | Median frame time | Image result |
+| Build | Cena | Cache / PSO | Frame time mediano | Resultado visual |
 | --- | --- | --- | --- | --- |
-| Before |  |  |  |  |
-| After |  |  |  |  |
+| Antes |  |  |  |  |
+| Depois |  |  |  |  |
 
-## Checks
+## Verificação
 
-- [ ] Focused tests pass
-- [ ] `cargo check` passes for changed crates
-- [ ] Cache and PSO state were warmed before the FPS comparison
-- [ ] No proprietary game data, shader archives, captures, caches, binaries, or raw logs are included
-- [ ] I have described visual regressions and known limitations
+- [ ] Testes focados e `cargo check` passaram
+- [ ] Cache e PSO estavam quentes antes da comparação
+- [ ] Hardware, driver e resolução foram informados
+- [ ] Não incluí arquivos proprietários, dump, bytecode, captura, cache,
+  binário, log bruto ou credenciais
+- [ ] Registrei regressões e limitações conhecidas
 
