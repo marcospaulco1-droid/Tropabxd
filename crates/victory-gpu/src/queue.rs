@@ -1080,7 +1080,16 @@ fn show_planes(
     let Some(host) = crate::host::host() else {
         return;
     };
+    crate::boost::poll_menu();
     let shown = host.present_planes(texture, state, overlay, what.frame);
+    if crate::boost::framegen() {
+        // Same native image again. Counts as a display frame, not a title frame.
+        let _ = host.present_planes(texture, state, overlay, what.frame);
+        crate::boost::note_generated();
+    }
+    if crate::boost::dlss() {
+        crate::boost::note_dlss();
+    }
     #[cfg(feature = "diagnostics")]
     blinks(what.frame, what.resource as This, state, shown);
     #[cfg(not(feature = "diagnostics"))]
