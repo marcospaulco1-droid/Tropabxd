@@ -146,6 +146,11 @@ pub fn run(
         inner: &resolver,
         dlls: &dlls,
     };
+    // The title imports its acceleration-structure builder's methods from its main
+    // image, so they are bound here: over this resolver the wrappers that answer its
+    // compacted-size queries take the builder's methods' places (`victory_gpu::dxr`),
+    // when compacted sizes are answered.
+    let with_dlls = BuilderWatch(&with_dlls);
     let show = |name: &str, report: BindReport| {
         println!(
             "bound          {name}: {} hle, {} host, {} title, {} missing",
@@ -305,6 +310,14 @@ impl victory_loader::ImportResolver for BuilderWatch<'_> {
             && let victory_pe::ImportSymbol::Name { name, .. } = symbol
             && let Some(wrapper) = victory_hle::dxr::hook(name, address)
         {
+            // Said once per method: whether the wrappers took the builder's
+            // methods' places is otherwise not to be read from any log.
+            println!(
+                "builder hook   {} -> wrapper {:#x} (real {:#x})",
+                name.split('@').next().unwrap_or(name),
+                wrapper,
+                address
+            );
             return Resolution::Found {
                 address: wrapper,
                 provenance: Provenance::Title,
@@ -381,10 +394,7 @@ impl LateDlls {
                     inner: &old,
                     dlls: &new,
                 };
-                // Binds the title's acceleration-structure builder's two methods to
-                // the wrappers that answer its compacted-size queries (`victory_gpu::dxr`),
-                // when compacted sizes are answered.
-                let resolver = BuilderWatch(&resolver);
+
                 for (name, dll) in &new {
                     println!(
                         "title dll      {name} at {:#x} (loaded by the title)",
