@@ -2430,6 +2430,36 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 }
 
 /// The runtime mapped title memory `[at, at + len)`: what it shows is new,
+/// and nothing wrote it there (other physical pages lie behind the
+/// addresses now), so the kernel's write-watch says nothing of it. Its
+/// pages count as written after every asking that stands, as a write of
+/// ours does ([`wrote`]), whether one stands or not.
+///
+/// A texture read through a table asks the journal whether to read again
+/// ([`writes`], `crate::texture::Staging::refresh_timed`), and until now
+/// read the pages from before the mapping for as long as the title left
+/// them alone: the title streams a texture page by page and maps each into
+/// it (`queue::copy_page_mappings`), and the tiles that came after a draw
+/// first sampled it never reached the host's copy. The tiles of a face,
+/// there in the rest of it: runs 20261128-235259 and 20261129-090907,
+/// frames 1300 to 1500. (Textures picked by index are made due by the
+/// mapping already: `crate::descriptor::host::remapped`.)
+pub(crate) fn mapped(at: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    let mut j = journal_mut();
+    let now = next_asking();
+    if j.kept {
+        // What is copied from now on counts as copied after the mapping.
+        j.ahead_asked = now;
+    }
+    for page in at / PAGE..at.saturating_add(len).div_ceil(PAGE) {
+        j.note(page, WHOLE, now);
+    }
+}
+
+/// The runtime mapped title memory `[at, at + len)`: what it shows is new,
 /// so it is no longer guarded (nor known unmapped), and read-write.
 ///
 /// The view is there before we are told of it, and a copy's refresh on
@@ -2441,6 +2471,8 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 /// write access is given back.
 pub fn title_memory_remapped(at: usize, len: usize) {
     crate::texback::remapped(at, len);
+    // (Before the guards are taken: the journal is its own lock.)
+    mapped(at, len);
     open(&mut title_memory_changed(at, len), at, at.saturating_add(len));
 }
 
@@ -3088,6 +3120,27 @@ mod tests {
         let last = journal().written.get(&(p / PAGE + 1)).copied();
         ask_once_end();
         assert!(last.is_some_and(|last| last > copied), "{last:?} is not after {copied}");
+        // SAFETY: our allocation.
+        unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// The runtime maps pages into title memory: nothing wrote them, and
+    /// the kernel's write-watch says nothing. They count as written after
+    /// every asking that stood before, so that a refresh that asks the
+    /// journal reads them again; the other pages of the range are not said.
+    #[test]
+    fn pages_the_runtime_mapped_count_as_written() {
+        // SAFETY: a fresh write-watched allocation, freed at the end.
+        let p = unsafe {
+            VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        } as usize;
+        assert_ne!(p, 0);
+        let (before, none) = writes(p, p + 4 * PAGE, false).expect("watched");
+        assert!(none.iter().all(|&(_, asked)| asked <= before));
+        mapped(p + PAGE, PAGE);
+        let (_, found) = writes(p, p + 4 * PAGE, false).expect("watched");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0 == p / PAGE + 1 && found[0].1 > before, "{found:?} against {before}");
         // SAFETY: our allocation.
         unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
     }
