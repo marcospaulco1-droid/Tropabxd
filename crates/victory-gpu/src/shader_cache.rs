@@ -191,6 +191,13 @@ fn build() -> [u8; 32] {
             bytes.extend_from_slice(b"VICTORY_BVH_INVERTED_MISS=1");
             bytes.push(0);
         }
+        // So is whether the structure builder's memory views are coherent only
+        // where it asks (`VICTORY_BVH_COHERENT_GLC`), only when on.
+        if victory_shader::emit::builder_coherent_glc() {
+            tracing::warn!("VICTORY_BVH_COHERENT_GLC: the structure builder's memory views are coherent only where it asks");
+            bytes.extend_from_slice(b"VICTORY_BVH_COHERENT_GLC=1");
+            bytes.push(0);
+        }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
         // Ray-tracing node tests answering no hit (`VICTORY_BVH_NO_HIT=1`,
@@ -1069,7 +1076,9 @@ mod tests {
             // Keyed only when 0 and hardware ray tracing is on (no loop lifted).
             "VICTORY_HW_RT_LIFT",
             // Keyed only when set, as above (bvh::inverted_miss).
+            // Keyed only when set, as above (bvh::inverted_miss, emit::builder_coherent_glc).
             "VICTORY_BVH_INVERTED_MISS",
+            "VICTORY_BVH_COHERENT_GLC",
         ];
         // What it says or writes out beside a translation, the host it is told
         // of (`host_settings` holds what it learns of it), where its tools are,
