@@ -1814,6 +1814,49 @@ pub(crate) fn room_lately() -> bool {
     room
 }
 
+/// Whether a texture that finds no free range in the blocks the pool holds
+/// may take memory of the card's own, in a block made for it or as an
+/// allocation of its own: always up to [`texture_floor_bytes`] of such
+/// copies, as [`room`]; past that only while the card's memory in use is
+/// [`REAL_MARGIN`] short of its budget ([`room_by_use`]), without the credit
+/// [`room`] gives for what lies free in texture blocks: that is room for a
+/// texture that fits a hole, and one that does not is a block, 64 MiB of the
+/// card's memory. Asked of the system each time: of a block about to be made
+/// ([`crate::pool::texture`]), which the pass asked when it began and again
+/// after every 32 MiB of uploads, in between which the pool made a block for
+/// each piece that fit no free range (run 20261129-080025: 8,512 MB in
+/// blocks for 5,026 MB of textures, the card at 17,743 MB of 16 GB).
+#[cfg(windows)]
+pub(crate) fn card_margin() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let memory = crate::host::host().and_then(|h| h.video_memory());
+    let filled = KINDS[1].load(Relaxed) + crate::tiles::given_total();
+    if filled < texture_floor_bytes(memory.map(|[budget, ..]| budget)) {
+        return true;
+    }
+    match memory {
+        Some([budget, used, ..]) => used.saturating_add(REAL_MARGIN) <= budget,
+        // No budget said: nothing to keep.
+        None => true,
+    }
+}
+
+/// [`card_margin`] as it was at most a tenth of a second ago, for a question
+/// asked of many textures a frame.
+#[cfg(windows)]
+pub(crate) fn card_margin_lately() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tenth = crate::host::now_ms() / 100 + 1;
+    let last = LAST.load(Relaxed);
+    if last >> 1 == tenth {
+        return last & 1 != 0;
+    }
+    let margin = card_margin();
+    LAST.store((tenth << 1) | u64::from(margin), Relaxed);
+    margin
+}
+
 thread_local! {
     /// The thread makes host textures only of blocks the pool holds: it has
     /// no room for another ([`OnlyFree`]).
@@ -2625,7 +2668,12 @@ fn host_texture_as(
             });
             return Some(t);
         }
-        if only_free {
+        // Asked while the pass has no room for a block ([`OnlyFree`]), or with
+        // the card's memory in use at its margin ([`card_margin_lately`]): an
+        // allocation of its own would be so much more of the card's memory
+        // (run 20261129-080025: 17,743 MB in use on a card of 16 GB, the
+        // system paging it). Declined, not refused for good.
+        if only_free || !card_margin_lately() {
             DECLINED.with(|declined| declined.set(true));
             return None;
         }

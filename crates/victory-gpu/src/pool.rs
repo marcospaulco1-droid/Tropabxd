@@ -585,6 +585,16 @@ pub(crate) unsafe fn texture(
     }
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let (piece, heap, again) = lock(&TEXTURES).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || {
+        // A block is 64 MiB of the card's memory, made only while the card's
+        // memory in use leaves [`crate::resource::REAL_MARGIN`] under its
+        // budget, asked of the system now and not when the pass began
+        // (`crate::resource::card_margin`). Said `None` here, the pool holds
+        // back from asking for half a second, as after a block the card
+        // refused: by then a texture that needs a block is declined on that
+        // ground alone (`host_texture_as`), whichever thread asks.
+        if !crate::resource::card_margin() {
+            return None;
+        }
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: BLOCK,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
