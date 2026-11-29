@@ -1,6 +1,24 @@
-# ONDE ESTAMOS — 29/11/2026, 14:05
+# ONDE ESTAMOS — 29/11/2026, 14:35
 
-## ATUALIZAÇÃO 14:05 — ONDE ESTAMOS AGORA (leia primeiro; o resto do documento é o histórico do dia)
+## ATUALIZAÇÃO 14:35 — salpicado da água e repositórios
+- **Ruído salpicado da sua print (H13g)**: forma medida — pontinhos rosa, verdes e brancos de 2–4 pixels, **só na água
+  vista em ângulo rasante** (onde bate o reflexo do sol); barco, céu e mangue limpos. Ferramenta: `tools\speckle.py`
+  (na run `135146`: 8.183 verdes + 707 rosas na cena do barco). **Não é** a luz da água em blocos (`VICTORY_WATER_LIGHT=0`
+  piora: H13h), **não é** a estimativa do reflexo (`VICTORY_AMBIENT_SPECULAR=0`: H13i). Nasce no caminho de reflexo do
+  próprio título (`sr_denoising:CS_TemporalResolve2_Water`, `sr_tracing:CS_RayPrePass_Water_SSR`, famílias
+  `TL_PS_*_GLINTS_*`). Próximo passo: achar o alvo onde nasce com `-DumpTargets` em 2 quadros mirados pela legenda (a
+  primeira tentativa, `141951`, despejou 1.477 alvos de 5 quadros que já eram gameplay).
+- **Sem RT o fork não é jogável hoje**: a run `141551` (diag) caiu aos 103 s com o mesmo erro da `133603`
+  (`0x80070057`, "host command list did not close") — 2 de 2 — e a imagem fica com blocos verdes/vermelhos de lixo
+  das sondas. Para reportar ao fork (rascunho em `docs\HIPOTESES.md`, H13j) — **só posto com sua autorização**.
+- **Repositórios conferidos** (14:28): fork trustno1 só com 1 commit de moderação; **FoxHound lançou v0.8 e v0.8.1
+  hoje** — mas com o **RT do título desligado** e a mesma conclusão que a nossa: "one thread of the layer is the limit;
+  60 fps needs the same thread at half of what it costs today". A maioria das correções deles já está na nossa base;
+  falta `VICTORY_BURY_ASIDE` (soltar objetos em thread própria; corta engasgos no começo de cena) — candidato a porte.
+- **CPU por quadro**: o processo gasta ~1,1 s de CPU por quadro somando todas as threads (diag); a parte serial
+  (thread que submete) é 39–50 ms. 55% dos slots de textura olhados são reconfirmações de texturas já enviadas.
+
+## ONDE ESTAMOS AGORA (resumo de 14:05)
 Base de jogo: fork `trustno1-coder/VIctory-NVIDIA`, ramo **`local/nvidia-rt` em `59ab68d80`** (3 commits nossos), exe
 RELEASE, RT ligado. Pipeline: `pipeline.ps1 -Tree nvidiafork -Mode play -NoBuild -MaxSeconds 300 -Switches "..."`.
 Diagnóstico: `-Tree nvidiaforkdiag` (capturas, tempos de GPU). GitHub: `marcospaulco1-droid/Tropabxd` (ramos
