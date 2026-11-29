@@ -1,0 +1,11 @@
+MELHOR RUN ATE 20261129 12:13 (mediana com RT: 16,3 fps; viva ate' o fim; cena do mar consertada)
+
+Run:        D:\VIctoryWorkspace\runs\20261129-120737  (300 s, play, RT ligado, build de RELEASE)
+Base:       wt-nvidia-fork, ramo local/nvidia-rt, commit 813ed994a (fork trustno1 829188e969 + diag consertado + sala das arenas)
+Exe:        victory-nvidiafork-813ed994a-release.exe  (identico a target-nvidia-fork\release\victory.exe)
+Ambiente:   run-20261129-120737-launch.json + VICTORY_BVH_BUILDER=1;VICTORY_ACTIVATE_RAYS=1
+PSOs:       6.098 pipelines pre-aquecidos offline (tools\warm_fork.ps1) antes da run
+Numeros:    mediana 16,3 fps (61 ms); cutscene 22-30 fps; cena do barco/mar 13-19 fps com GPU de 3-14 ms
+            (na run anterior sem o porte: 2-4 fps e GPU de 227-514 ms, queda aos 215 s); 4 paradas iniciais de carregamento (22 s).
+Limites:    quadro limitado pela CPU agora: preparo ~41 ms (copias 16), volta 11; GPU 7. Meta 60 fps = 16,6 ms.
+Anterior:   LEIA-MELHOR-RUN-20261129-105823.txt (a que o jogador viu carregar tudo; mediana 3,0 com paradas)

@@ -1,4 +1,13 @@
-# ONDE ESTAMOS — 29/11/2026, 12:00
+# ONDE ESTAMOS — 29/11/2026, 12:20
+
+## ATUALIZAÇÃO 12:20 — a cena do mar está consertada; mediana com RT foi de 5,9 para 16,3 fps
+O porte da **sala das arenas do RT** (CoolFox → fork, commit `813ed994a`) rodou em jogo (run `20261129-120737`,
+release, RT ligado, 300 s): **mediana 16,3 fps (61 ms)**, cutscene 22–30 fps, **cena do barco/mar 13–19 fps com GPU de
+3–14 ms** (na run anterior sem o porte: 2–4 fps, GPU de 227–514 ms por quadro, e queda aos 215 s) — e a run foi viva
+até o fim. Nova referência salva em `best\` (`LEIA-MELHOR-RUN-20261129-120737.txt`, exe `813ed994a`). O quadro agora é
+limitado pela **CPU**: preparo ~41 ms (passos das listas 25, dos quais refreshes 13; cópias 16), GPU 6 ms, volta 11 ms.
+Para 60 fps o preparo precisa cair para ~12 ms. Continuam as 4 paradas de carregamento no começo (22 s; pipelines que
+só a cena revela — cada pré-aquecimento corta; 2.857 feitos depois desta run, 88.571 conhecidos).
 
 ## Objetivo (pedido do jogador, 29/11)
 > "/goal novo usando esse fork agora que ta carregando tudo: otimizar para **60 fps nativo, FULL FUNCIONAL**, com o
