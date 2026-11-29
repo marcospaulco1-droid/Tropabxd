@@ -1,0 +1,237 @@
+# VIctory / GTA VI: regras de trabalho
+
+Fonte única das regras. `state.ps1` copia este arquivo para `C:\cyberhunt\.cursor\rules\victory-gta6.mdc`
+(regra `alwaysApply` do Cursor) ao fim de cada run. Editar **aqui**, nunca no `.mdc`.
+
+Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RTX 5070 Ti (só ondas de
+32 lanes), com imagem real no mundo, FPS jogável e sem congelar o PC.
+
+## Protocolo de sessão (nesta ordem, sempre)
+
+1. **Repositórios primeiro.** Rodar `upstream.ps1` (fetch dos remotes + issues/PRs) e ler
+   `docs\UPSTREAM.md`: a tabela "nossos draws descartados por motivo x commits" e os marcados **NOVO**.
+2. Ler `docs\STATE.md` (gerado: árvores, cobertura offline, TDR, últimas runs, análise da última run).
+3. Ler `docs\HIPOTESES.md` (fila do que testar, com comando e critério de aceite).
+4. Analisar o log da última run antes de mudar qualquer coisa: `runs\<run>\analysis.txt`.
+5. Rodar a primeira hipótese `ABERTA` pelo `pipeline.ps1` com `-Note "Hn: ..."`.
+6. Registrar o resultado em `docs\HIPOTESES.md` (CONFIRMADA / REFUTADA / INCONCLUSIVA, com a run e o número
+   ou a captura que sustenta). O que o resultado sugerir entra como hipótese nova na fila.
+
+## Onde as coisas estão
+
+| O quê | Onde |
+|---|---|
+| Ciclo de teste | `pipeline.ps1 -Tree play\|testers\|cand\|fx\|fxnew\|fxnext\|r4play\|perf -Mode play\|diag -Note "Hn: ..."` |
+| Árvore `play` | `wt-wave64`, branch `play-1440p` (main + wave64 EMULATE + nossos patches), exe em `target-play\diag` |
+| Árvore `testers` | `wt-testers`, branch local `fps-testers` (`r4tedx/integration/testers@94e0ea5` + nossos commits de FPS e de pré-compilação), exe em `target-testers\diag`, cache em `cache-testers` |
+| Árvore `cand` | `wt-cand`, branch `fps-merged` (testers + indirect-wave-dispatch); no jogo encerra aos 3–9 s — só para medição offline / bissecção |
+| Árvore `fx` | `wt-fx`, branch `fx-main` (`fxceless/victory-fork` + chave de cache + `translate --cache`); **líder de imagem** (plano do jogo, sem 1440p); cache em `cache-fx`, `noInherit` + `noSkipFile` |
+| Árvore `fxnew` | `wt-fxnew`, candidata do fxceless baseada em `9376fd60`; exe em `target-fxnew\diag`, cache próprio em `cache-fxnew` |
+| Árvore `fxnext` | `wt-fxnext`, fxceless `f85101b6`; exe em `target-fxnext\diag`, cache próprio em `cache-fxnext` |
+| Árvore `perf` | `wt-perf`, victory-perf `97c3aa24`; exe em `target-perf\diag`, cache próprio em `cache-perf`. Perfil explícito com `-ConsoleProfile` |
+| Árvore `r4play` | `wt-r4play`, candidata `r4tedx/integration/play@08c1d354`; exe em `target-r4play\diag`, cache próprio em `cache-r4play`. Começar pelo censo offline de chaves dos PSOs |
+| Shaders pré-compilados | `pipeline.ps1 -Tree <arvore> -WarmOnly -Note "..."` → `runs\state\precompiled-<arvore>.txt` e `precompile-<arvore>.log` (um hash por shader) |
+| PSOs compute selecionados | `pipeline.ps1 -ComputePsoInputs <arquivos .dxbc> ...` → `prebuild-pso.log`. Usa a biblioteca da run e exige que todos os PSOs pedidos sejam aceitos. Pode combinar com `-WarmOnly`. |
+| Diagnóstico de imagem | `pipeline.ps1 -Mode diag -DeepDiagnostics -DumpTargets -CaptureFrames <quadros> ...` → comandos, alvos PNG, culling, tempos e relatório de validação, se disponível. `launch.json` guarda a configuração efetiva da execução. |
+| PSOs do shader pack | `-WarmPipelines` em exe com prebuild. Com `-WarmOnly` e `VICTORY_PREBUILD_KEYS` em `-Env`, lista as chaves e recusas sem construir os PSOs |
+| Memo por chave | `runs\state\bykey\` — cobertura e warm reutilizados ao trocar de branch e voltar |
+| Comparar traduções | `tools\compare_entries.py runs\state\entries-A.log runs\state\entries-B.log [run.err...]` |
+| Faixa de benchmark cronometrado | `notice.ps1`, usada com `-MaxSeconds` quando a faixa está habilitada |
+| Rascunho de cherry-pick | `wt-scratch` (usado só pelo `upstream.ps1`) |
+| Repositório de remotes (só `git fetch`) | `VIctory`, em `testers-hot`, **não compila** |
+| O que falta trazer dos forks | `upstream.ps1` → `docs\UPSTREAM.md`, `docs\UPSTREAM-LOG.md`, `runs\state\upstream-backlog.json` |
+| Estado gerado | `state.ps1` → `docs\STATE.md` |
+| Análise de uma run | `analyze.ps1 -Run <pasta>` → `analysis.txt` (tempo por frame, draws descartados por motivo, sistema) |
+| Amostrador do sistema | `sysmon.ps1` → `runs\<run>\sys.csv` (CPU, RAM, GPU, VRAM a cada 2 s) |
+| Histórico | `runs\history.csv`, uma pasta por run em `runs\` |
+| Pipelines pulados em toda run | `skip_pipelines.txt` (hash + evidência por linha) |
+| Suspeitos de prender a GPU | `runs\suspects.txt` |
+
+Tudo acima fica em `D:\VIctoryWorkspace`.
+
+## Regras
+
+As marcadas **[guarda]** são conferidas pelo `pipeline.ps1`, que recusa a run se forem violadas.
+
+### Execução
+1. **Toda run passa pelo `pipeline.ps1`.** Ele compila, confere o exe, mede a cobertura, pré-compila os
+   shaders, lança com Enter automático em prioridade baixa e com 2 threads lógicos reservados para o resto do
+   PC, amostra o sistema, vigia e analisa. Por padrão a janela fica aberta para teste manual, sem faixa. O
+   parâmetro `-MaxSeconds` ativa o cronômetro de um benchmark, `-ShowNotice` ativa a faixa e
+   `-ManualClose` força o modo manual.
+2. **[guarda] Uma hipótese por run, declarada em `-Note`.** Sem `-Note` o pipeline recusa.
+3. **[guarda] Árvore commitada.** O exe tem de corresponder a um commit; o pipeline recusa árvore suja
+   (`-AllowDirty` só com o motivo na nota). O commit vai para `history.csv`.
+4. **[guarda] Um switch só existe se estiver no exe.** A etapa VERIFY procura no binário as strings da
+   árvore e de cada `-Env VICTORY_X=...`. Código achado por grep não prova nada sobre o exe que roda.
+5. **[guarda] Toda run em jogo exige aquecimento de todos os shaders para a chave atual.** O comando é `translate --cache`
+   nas árvores antigas ou `translate --warm all` na fxnew. Medido em
+   24/11: `victory translate` sozinho NÃO grava no cache da run, só mede cobertura; o cache enchia durante o
+   jogo e cada exe novo começava do zero (run 152433: 0 do cache, 326 traduzidos no jogo, 1.500 pipelines na
+   fila). Árvores com o nosso commit `translate --cache` pré-compilam tudo antes da run (25.012 shaders, 8 min) e
+   usam chave estável (`VICTORY_SHADER_CACHE_KEY` = hash das fontes do tradutor + switches da hipótese): mexer só
+   na camada de GPU não esfria o cache; mexer em `crates\victory-shader` ou num switch esfria. O `analysis.txt`
+   mostra "N vieram prontos do cache, M traduzidos durante a run"; M tem de ser 0 para comparar FPS. A fila de PSOs
+   é medida à parte. O resumo registra seu pico e a última amostra para identificar quando é preciso repetir.
+6. **Diagnóstico custa FPS.** `VICTORY_GPU_TIMING` e `VICTORY_D3D12_DRED` só em `-Mode diag`. FPS só se
+   mede em `-Mode play`.
+7. **Árvore de fork é candidata inteira, com cache próprio.** Entra como linha na tabela `$trees` do
+   pipeline, em worktree própria, e roda pelo mesmo ciclo. Comparar árvores pela cobertura offline
+   (`runs\state\coverage-<arvore>.txt`) antes de gastar uma run: `-WarmOnly` mede sem abrir o jogo.
+7b. **A análise vale o que o log permite ler.** O jogo herda o ambiente do pipeline: um `TERM` de shell
+    Unix (ex.: `TERM=xterm-256color` vindo do terminal da IDE) faz o tracing emitir códigos ANSI no
+    `run.err` e o `analyze.ps1` não parseia nada — a run 20261128-192600 registrou mediana 0,0 com o
+    jogo rodando 193 s no mundo até a reanálise com o log limpo (22.215 escapes; bruto preservado em
+    `run.err.ansi`). Guarda no `pipeline.ps1`: `TERM` é removido e `NO_COLOR=1` imposto antes de abrir
+    o jogo. Se uma run vier com escapes mesmo assim: limpar o log (guardando o bruto) e reanalisar
+    (`analyze.ps1 -Run <caminho absoluto>`) antes de registrar qualquer número no histórico.
+7c. **O A/B vale o que o `launch.json` efetivo diz, não o `-Note`.** A H12gj (20261127-155933)
+    declarava mudar só THIN/JOIN_PARTS e mudou 16 switches: daí até a H12ir a cópia-de-volta
+    ficou 33–106 ms e ~40 runs perseguiram sintomas. Antes de atribuir resultado a uma opção,
+    comparar o `environment` das duas runs (`tools\envdiff.py <run-A> <run-B> ...`).
+    O perfil do launcher da CoolFox (`Play-VIctory.cmd` de `f4b48ad7`, menos THIN, JOIN_PARTS,
+    INDIRECT_BATCH e CARD_REHASH_RUNS) é o `env` padrão da árvore `coolfox` no `pipeline.ps1`
+    desde 28/11; o ray tracing entra só por `-Switches` (`VICTORY_BVH_BUILDER=1;
+    VICTORY_ACTIVATE_RAYS=1;VICTORY_FILL_TITLE=1`).
+7d. **Porta de hook só vale com a linha que prova que pegou.** O título importa os métodos do
+    `XboxBvhBuilder.dll` pelo executável principal (tabela de import do
+    `game_scarlett_master.exe`, por nome), ligados uma única vez em `run.rs` por
+    `image.bind_imports(&with_dlls, …)` — não pelas DLLs que ele carrega depois. A primeira
+    porta de `dxr.rs` envolveu o resolvedor errado e a run 20261128-225827 mediu nada. Regras:
+    ler a tabela de import e a ordem de bind antes de portar; e `run.log` tem de trazer
+    `builder hook … -> wrapper … (real …)` para o tamanho compactado estar sendo respondido.
+    Módulo portado silencioso ganha a linha.
+
+### Segurança do PC
+8. **[guarda] GPU presa congela o PC pelo `TdrDelay`.** Medido: 180 s de tela congelada com
+   `TdrDelay=180`; com `TdrDelay=10` o driver reseta em ~13 s e o processo sai sozinho. O pipeline recusa
+   rodar com `TdrDelay>30` ou com a alteração ainda sem reboot, salvo `-AcceptFreeze`.
+9. **Registro e reboot são decisão do usuário.** Propor, explicar o custo, não aplicar sozinho.
+10. **Nenhum processo zumbi, e conferir que morreu.** Um processo preso numa espera da GPU sobrevive ao
+    `Stop-Process`; o pipeline confere e informa se continua vivo.
+11. **PC engasgando se explica com `sys.csv`, não com palpite.** Medido na run 144822: CPU total 85%
+    (o jogo 74% dos 12 threads, compilando pipelines), GPU 8%, VRAM 12 de 16 GB, RAM livre 33 GB.
+
+### Evidência
+12. **Só afirmar o que o log ou a captura mostra.** "Funcionou" exige o número ou a imagem. O resto é
+    hipótese e vai escrito como hipótese em `docs\HIPOTESES.md`.
+13. **`window closed` no log é fechamento pelo usuário** (botão X, Alt+F4). No modo manual, o pipeline
+    aguarda a saída do jogo antes de registrar `ENCERRADA_MANUAL` e analisar as amostras. Em benchmark
+    cronometrado, fechar antecipadamente dá `JANELA_FECHADA` e torna o resultado parcial. A faixa é
+    usada apenas no benchmark cronometrado. As proteções contra falhas de GPU seguem ativas em ambos os modos.
+14. **Não aplicar fix de issue sem o sintoma no nosso log.** Exemplo: #747 (slots dinâmicos) descartado
+    porque o log tinha zero `no dynamic slots`.
+15. **`+0x23cf683` (escrita em 0x0) é o watchdog do jogo, não corrupção** (issue #630): os presents pararam
+    por dezenas de segundos. Procurar o que parou (`host submission still running`, `slow host submission`).
+16c. **Framegen e DLSS ficam fora da mediana.** `F7` ou `VICTORY_FRAMEGEN=1` / `VICTORY_DLSS=1` são opt-in de quem joga. O pipeline apaga as duas variáveis, salvo `-Env` num teste manual. Framegen só repete a imagem nativa. DLSS não troca pixel: NGX não está ligado. Nenhum dos dois conta como 30 fps.
+16. **FPS de terceiros: separar menu/loading de mundo aberto.** 30 fps em menu é comum; no mundo, os relatos
+    públicos ficam entre 0,1 e 4 fps (fork fxceless ~2,5–4 numa 4070; testers ~2 aqui) e o `INTEGRATION.md`
+    do r4tedx registra cena preta nas runs sem trava. Afirmação de "roda liso" precisa de link.
+16b. **Controle real (devices 0–3) remove o pad substituto do teclado (device 4).** Com pad conectado,
+    `VICTORY_KEYS` só no teclado (device 5) não passa do seletor de conta. As teclas scriptadas têm de
+    setar também os botões do pad hospedeiro. Medido: H11–H11d parados a 30 fps / 13 draws no menu;
+    culpamos a árvore até a run de controle na testers falhar igual. `analyze.ps1` imprime os dispositivos.
+
+### Imagem
+17. **Imagem se mede em draws descartados por motivo**, não em contagem de shaders: seção 2 do
+    `analysis.txt`. Um motivo com 900 draws/frame vale mais que cem shaders raros.
+18. **`being made` é fila de compilação de pipelines, não defeito.** A biblioteca de pipelines
+    (`<cache>\pipelines`) persiste entre runs; a primeira run de uma árvore tem a fila cheia. Repetir a
+    run antes de julgar a imagem.
+19. **Skip é perda de imagem.** Cada hash em `skip_pipelines.txt` ou `-ExtraSkip` é geometria ou efeito
+    que deixa de ser desenhado. Entra só com evidência, reduz-se por bissecção, sai quando não for
+    necessário.
+20. **Suspeito de trava = pipelines da submissão presa.** Se algum foi criado segundos antes, é ele; se
+    todos já rodavam há minutos, a trava depende dos dados e a bissecção é pelo grupo.
+21. **Julgar a imagem pelas capturas da run, e saber o que a captura mostra.** O `VICTORY_PRESENT_1440P`
+    apresenta o alvo 2560x1440 do mundo, que é o buffer de IDs de triângulo (cada triângulo numa cor chapada,
+    personagens em arco-íris): prova que a geometria rasteriza, não que os shaders de material e luz rodam.
+    Imagem correta = cores de material e iluminação, não esse alvo. A lista de frames capturados tem de cobrir
+    o frame em que o mundo entra (888 a 3.473 conforme a velocidade do boot); o pipeline captura até o 9000.
+21b. **Tempo de frame que não aparece na linha de fps existe.** A linha `copy time per frame` (nosso commit de
+    instrumentação) separa snapshots, comparação da cópia-de-volta, páginas não mapeadas e write-watch. Otimizar
+    só o que ela mostrar como maior; registrar antes e depois na mesma unidade.
+
+### Evolução com os repositórios
+22. **Candidato de fork entra por cherry-pick de um commit, na worktree, se o `upstream.ps1` marcou
+    LIMPO.** CONFLITO significa que depende de outros commits do mesmo fork: usar a árvore do fork como
+    candidata (regra 7) em vez de costurar marcadores em `lower.rs`/`shader.rs`.
+23. **Cada candidato é uma hipótese com critério numérico**: a coluna de `history.csv` que deve mudar
+    (`descartados` cair, `seg_mundo` subir, `copias_ms` cair, `fps_mediana` subir).
+24. **Resultado nosso que interessa ao upstream volta para lá em números**, no formato pedido pelo
+    `INTEGRATION.md` (GPU, driver, descartados por motivo, bloco de device removed, switches). Nunca
+    arquivos do jogo, dumps de shader nem capturas de tela.
+25. **Regra nova nasce de erro medido.** Quando um erro de processo se repetir, escrever a regra aqui e,
+    se der para conferir por máquina, a guarda no `pipeline.ps1`. Exemplo de 24/11: parâmetro `$Tree`
+    colidiu com a variável `$tree` (PowerShell não diferencia maiúsculas) e a build rodou na pasta
+    errada; parâmetros de script têm nome diferente de qualquer variável interna.
+26. **Editar o `pipeline.ps1` por script exige três passos, na ordem: cópia, âncora conferida,
+    sintaxe reconferida.** Em 28/11 um script que clonava a declaração de uma árvore copiou só a
+    primeira linha (`nome = @{ dir = …`) e deixou o `need`/`env` da árvore anterior sem dono: 8
+    erros de sintaxe e nenhuma run poderia ser lançada, sem cópia de segurança para voltar.
+    Regras: (a) `cp pipeline.ps1 pipeline.ps1.bak-<data>-<hora>` antes do primeiro `sed`/script;
+    (b) cada âncora conferida por `assert` de contagem **antes** de gravar, e gravar só no fim;
+    (c) depois de gravar, `Parser::ParseFile` com **0 erros** e uma conferência funcional
+    (todas as árvores com `need` e `env` em número igual). Uma árvore nova entra em **seis**
+    lugares: `ValidateSet`, a guarda do `-CandidateVisual`, `$coolfoxWarm`, `$coolfoxPsoWarm`,
+    a lista da linha ~615, a da ~733 e a tabela `$trees` — `grep -c <nome>` tem de dar 7.
+    Ferramenta genérica que faz os três passos: `python tools\register_tree.py <nome> <última árvore>
+    <pasta da worktree> "<string de prova no exe>" "<comentário 1>" "<comentário 2>"`.
+
+### Imagem: descrever o defeito pela forma antes de abrir frente
+27. **"Textura faltando" não é um diagnóstico: a forma do defeito nas capturas é.** Em 29/11 gastei
+    o dia no pool de cópias (H12je, 7 runs) acreditando que a textura que faltava era cópia sem sala,
+    porque os contadores diziam "11 mil texturas sem cópia". As capturas do controle nos quadros
+    1300–1500 mostravam outra coisa: blocos de *tile* (~64 px, recorte em escada) em rosto/pescoço,
+    mudando de lugar a cada quadro, nas builds com 2,6 GB e com 4,6 GB de texturas residentes —
+    textura lida por tabela, com páginas mapeadas pelo título depois da cópia. Regra: antes de abrir
+    uma frente de imagem, **abrir as capturas do controle no mesmo ponto** e escrever a forma
+    (bloco de tile, textura inteira, cor, intermitente ou fixa); contar sem ver a forma não prova
+    que aquele contador é o defeito visível. Dois cuidados medidos no mesmo dia: runs no mesmo
+    número de quadro não estão no mesmo ponto da cena (o progresso não é determinístico) — comparar
+    pelo momento (legenda/ângulo); e uma captura limpa não prova conserto se a vizinha tem o defeito.
+
+## Fontes externas
+
+- Repositório `Marvisak/VIctory` (issues e PRs). Remotes locais: alfycs, andy, belobug, bittertea, fqy, fxceless,
+  lakshya, muhammed, origin, r4tedx, vitoriabr, vitutu, wasler, wbkepler, xvania7, zettrox. Referência paralela: `xcl-dev/xcl`.
+- `wt-testers\INTEGRATION.md`: o que cada PR da árvore de testers faz, o que ficou de fora e por quê, e os
+  relatos de testers com placa e tempo de mundo. Ler antes de mexer naquela árvore.
+- Relatos de referência: #1086 (stack de nove mudanças, 0,4–0,9 fps no mundo), #841 (mundo em 1440p,
+  RTX 3090), #630 (mapa dos autoencerramentos), #1247 (o que cada PR de shader destrava), #71 e #293
+  (trava na entrada do mundo, tabela de descartes por motivo), #49 (resultados de testers).
+- Fork público com imagem: `fxceless/victory-fork` (remote `fxceless`); README dele (2026-11-25): 2,5–4 fps,
+  prólogo com textura/sol, interiores pretos, ray tracing ainda off.
+
+## Decisao permanente: base de jogo = fork trustno1-coder/VIctory-NVIDIA (29/11/2026, pedido explicito do jogador)
+Substitui a decisao de 26/11 no que diz respeito a BASE DE JOGO. As demais regras daquele bloco continuam
+(nao promover por contagem; preservar controle visual; classificar recusas).
+- Pedido do jogador (29/11, 11:10, depois de ver a run 20261129-105823): "foi a MELHOR de todas ate agora" em
+  textura e imagem; "importa tudo de melhoria de carregamento de textura pro nosso (...) ou comeca a usar ela
+  como base e integrar melhorias nela". Medido nessa run, neste PC (RTX 5070 Ti, Ryzen 5 7600), com o ray
+  tracing do titulo LIGADO, na cutscene de abertura: 23-28 fps entre as paradas de carregamento (quadro de
+  36-46 ms; preparo 24-35 ms), contra 5,9 fps (170 ms; preparo 91 ms) da CoolFox no mesmo trecho.
+- Onde: worktree `D:\VIctoryWorkspace\wt-nvidia-fork`, ramo `local/nvidia-rt`, criado de `829188e969` (main do
+  fork em 29/11). Arvore `nvidiafork` no `pipeline.ps1` (ambiente = perfil padrao do `scripts/play-foxhound.ps1`
+  do fork, sem DLSS/FG; RT por `-Switches "VICTORY_BVH_BUILDER=1;VICTORY_ACTIVATE_RAYS=1"`).
+- O que o fork tem e a CoolFox nao tem: maquinaria de submissao ~4x mais barata, texturas virtuais do titulo
+  carregando por inteiro, teto de 30 fps do titulo tiravel (`VICTORY_TITLE_FPS`), menu F1, DLSS/FG (opt-in).
+- O que a CoolFox tem e o fork precisa receber (porta a mao, uma por run): sala na placa para arenas do RT com
+  margem de 256 MB (cc169377b, 424bae66d); `VICTORY_MEMORY_SYNC_SELECTIVE`; as formas wave64 proprias do
+  builder; o que mais o tradutor da CoolFox faz pelos 196 shaders que o do fork recusa.
+- A CoolFox fica intacta em `wt-coolfox-rtx` (d49968289) como FONTE dessas correcoes e como referencia de
+  imagem de RT; nao e' mais a arvore que o jogador abre.
+- Regras que passam a valer para a base nova: (a) o exe de jogo do fork e' o RELEASE (o perfil diag do fork
+  nao compilava; consertado em local/nvidia-rt) - FPS compara-se com release; capturas e contadores pedem o
+  diag; (b) PSOs sao pre-aquecidos OFFLINE antes de qualquer run de jogo: `tools\warm_fork.ps1 -Run <ultima
+  run> [-Again]` (cada pipeline leva 0,4 s no driver, cauda de 52 s; a primeira run do fork neste PC ficou a
+  0,2 fps por compilar 811 em jogo); (c) a referencia salva da melhor run esta' em `D:\VIctoryWorkspace\best\`.
+- Mudanca desta decisao exige novo pedido explicito do jogador.
+
+## Decisao permanente: coolfox (26/11/2026, pedido explicito) — base de jogo substituida em 29/11; o resto vale
+- Trabalhar SEMPRE sobre nossa coolfox, wt-coolfox-rtx / local/coolfox-water-transmission. Meta: eliminar recusas de shaders preservando imagem, Series X e estabilidade.
+- Outros forks e heapshadow sao referencias de codigo e validacao offline; nao substituir a base de jogo por essas arvores. Trazer correcoes pontuais em descendentes da coolfox, com cache isolado quando necessario.
+- Pipeline abre somente coolfox e usa coolfox por padrao. Mudanca desta decisao exige novo pedido explicito do jogador.
+- Nunca promover apenas pela contagem de traducoes: heapshadow validou mais shaders mas apresentou tela preta, mediana1FPS, fila final1216PSOs (184652). Coolfox recuperou imagem (185221,confirmacao do jogador).
+- Controle c90fd0e5:25759entradas aquecidas/226recusas. Classificar e corrigir essas recusas; nao chamar isso de100%. Preservar controle visual antes de cada lote de correcoes.
+`nRegra de switches: -Switches recebe variaveis separadas por ponto e virgula; nunca espacos entre atribuicoes. Conferir effective_environment da run antes de atribuir resultado a uma opcao. H12eu194551 invalidada por esse erro; pipeline agora recusa esse formato.

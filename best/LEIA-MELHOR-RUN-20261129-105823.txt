@@ -1,0 +1,14 @@
+MELHOR RUN ATE 20261129 11:04 (confirmada pelo jogador: "a MELHOR de todas ate agora" em textura/imagem)
+
+Run:            D:\VIctoryWorkspace\runs\20261129-105823  (300 s, play, RT ligado)
+Arvore:         nvidiafork  (fork trustno1-coder/VIctory-NVIDIA, commit 829188e969)
+Exe:            victory-nvidiafork-829188e969-release.exe  (BUILD DE RELEASE do fork; copia identica a target-nvidia-fork\release\victory.exe)
+Ambiente:       run-20261129-105823-launch.json (perfil padrao do fork, sem DLSS/FG, 1080p) + VICTORY_BVH_BUILDER=1;VICTORY_ACTIVATE_RAYS=1
+PSOs:           1.496 pipelines pre-aquecidos offline por tools\warm_fork.ps1 antes desta run
+Resultados:     mediana 2,8 fps (36 amostras) com paradas de carregamento de 4,8 / 5,7 / 8,2 / 12,9 s;
+                ENTRE as paradas, na cutscene: 21,5 / 27,9 / 27,6 / 22,5 / 26,8 / 23,0 fps (quadro de 36-46 ms; preparo 24-35 ms).
+Capturas:       0 (o exe de release nao tem a parte de diagnostico; a de diagnostico do fork nao compila no main).
+Como repetir:   pipeline.ps1 -Tree nvidiafork -Mode play -NoBuild -CandidateVisual -ControlRun <controle play 300 s>
+                -MaxSeconds 300 -Switches "VICTORY_BVH_BUILDER=1;VICTORY_ACTIVATE_RAYS=1"
+Observacoes do jogador: carregou muito mais textura e com mais qualidade (ate o sol); fps baixo ENQUANTO carregava;
+                algumas coisas bugaram durante o carregamento (o mar).

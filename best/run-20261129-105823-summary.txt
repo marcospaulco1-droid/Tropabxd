@@ -1,0 +1,19 @@
+﻿run:            20261129-105823  arvore=nvidiafork  modo=play  exe=c4af064edddd  commit=829188e96  tdr=10s  afinidade=10 de 12 threads
+hipotese:       Referencia nvidiafork (trustno1 829188e969, exe de release, perfil padrao sem DLSS/FG) COM RT, pipelines pre-aquecidos offline (1.496): medir o fork neste PC. E MEDICAO: os primeiros minutos sao lentos por projeto (builder descompactando) - nao fechar a janela
+switches:       VICTORY_BVH_BUILDER=1 VICTORY_ACTIVATE_RAYS=1
+pre-compilacao: all hashes asked, 25985 found: 0 translated now, 25789 in the cache already, 196 do not translate; 14.1 s on 10 threads
+perfil console: auto
+janela:         limite de 300s
+veredito:       TEMPO_ESGOTADO_VIVO
+mundo:          entrou=True  frame_entrada=961  ultimo_frame_observado=2427  segundos_no_mundo=245
+present 1440p:  False
+falhas no log:  0 ocorrencias de 'shader does not translate' durante o jogo (cobertura offline na pre-compilacao)
+skips usados:   
+gpu presa:      0s  pipelines=[]
+processo:       encerrado e conferido
+capturas:       0 em D:\VIctoryWorkspace\runs\20261129-105823\capture
+shaders em cena: 2386/2425 shaders ligados identificados pelo nome em shaders.rpf (scene-shaders.csv)
+fps no mundo:   mediana=2.8  amostras=36  min=0.1  max=27.9
+cache em jogo:  2379 servidos, 32 traduzidos (apos entrar no mundo)
+cache em jogo:  amostra com compilacao de shaders; repetir antes de comparar FPS
+PSOs em fila:   pico=157 ultima_amostra=3

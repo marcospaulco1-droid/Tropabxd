@@ -1,0 +1,2 @@
+# Tudo e' guardado byte a byte (sem conversa~o de fim de linha) e passa pelo filtro que anonimiza a co'pia publicada.
+* -text filter=anon

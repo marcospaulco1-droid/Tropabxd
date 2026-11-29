@@ -1,0 +1,135 @@
+path = r"D:\VIctoryWorkspace\wt-coolfox-texture-room\crates\victory-gpu\src\resource.rs"
+src = open(path, encoding="utf-8", newline="").read()
+nl = "\r\n" if "\r\n" in src else "\n"
+def rep(old, new):
+    global src
+    assert src.count(old) == 1, (old[:90], src.count(old))
+    src = src.replace(old, new)
+
+# 1) thread-locals + guard, depois de room_lately
+anchor = "/// The share of the card's budget, in percent, up to which host copies of"
+assert src.count(anchor) == 1, src.count(anchor)
+block = nl.join([
+"thread_local! {",
+"    /// The thread makes host textures only of blocks the pool holds: it has",
+"    /// no room for another ([`OnlyFree`]).",
+"    static ONLY_FREE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };",
+"    /// A host texture this thread asked for since the last asking was",
+"    /// declined for that ([`declined_for_room`]).",
+"    static DECLINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };",
+"}",
+"",
+"/// While it lives, a host texture the thread makes is cut only from a block",
+"/// the pool holds when the card has no room for another ([`room_lately`]):",
+"/// one that would take a block of its own is declined ([`declined_for_room`]),",
+"/// not refused for good. The pass that brings textures picked by index up to",
+"/// date asks so (`crate::draw`): a piece of a block already made takes no",
+"/// memory that was not taken, and with the card full it refused every",
+"/// texture that had no host copy while the pool stood part empty (run",
+"/// 20261128-235259: 10,987 slots waiting, 2,968 passes that made none for",
+"/// lack of room, 6,144 MB in blocks for 2,608 MB of textures).",
+"#[cfg(windows)]",
+"pub(crate) struct OnlyFree;",
+"",
+"#[cfg(windows)]",
+"impl OnlyFree {",
+"    #[cfg(windows)]",
+"    pub(crate) fn new() -> Self {",
+"        ONLY_FREE.with(|on| on.set(true));",
+"        Self",
+"    }",
+"}",
+"",
+"#[cfg(windows)]",
+"impl Drop for OnlyFree {",
+"    fn drop(&mut self) {",
+"        ONLY_FREE.with(|on| on.set(false));",
+"    }",
+"}",
+"",
+"/// Whether a host texture asked for since the last asking was declined for",
+"/// want of room ([`OnlyFree`]); asked, it is forgotten.",
+"#[cfg(windows)]",
+"pub(crate) fn declined_for_room() -> bool {",
+"    DECLINED.with(|declined| declined.replace(false))",
+"}",
+"",
+])
+src = src.replace(anchor, block + anchor)
+
+# 2) hosted(): recusa por falta de sala nao e' recusa para sempre
+rep(nl.join([
+"        let Some(texture) = texture else {",
+"            r.host.refused.store(true, Relaxed);",
+"            return None;",
+"        };",
+]), nl.join([
+"        let Some(texture) = texture else {",
+"            // Declined for want of room this time ([`declined_for_room`]): it is",
+"            // asked for again when something uses the texture.",
+"            if !declined_for_room() {",
+"                r.host.refused.store(true, Relaxed);",
+"            }",
+"            return None;",
+"        };",
+]))
+
+# 3) host_texture_as: o ramo do pool
+rep(nl.join([
+"    // A texture the title fills, whose every subresource is uploaded before",
+"    // anything reads it: cut from a block (what the piece held before shows",
+"    // in no texel).",
+"    if fills(desc)",
+"        && d.sample_count <= 1",
+"        && clear_value.is_none()",
+"        && texture_layout(desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor())",
+"        // SAFETY: the description has the host layout, as below.",
+"        && let Some(t) = unsafe {",
+"            crate::pool::texture(",
+"                &host.device,",
+"                (&raw const d).cast(),",
+"                D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32),",
+"            )",
+"        }",
+"    {",
+"        crate::host::name(&t, || {",
+"            format!(\"texture {}x{} f{} flags {:#x} (in a block)\", d.width, d.height, d.format, d.flags)",
+"        });",
+"        return Some(t);",
+"    }",
+]), nl.join([
+"    // A texture the title fills, whose every subresource is uploaded before",
+"    // anything reads it: cut from a block (what the piece held before shows",
+"    // in no texel). Asked while the card has no room for a block",
+"    // ([`OnlyFree`]): only from a block the pool holds, and one that would",
+"    // take a block of its own is declined ([`declined_for_room`]).",
+"    if fills(desc)",
+"        && d.sample_count <= 1",
+"        && clear_value.is_none()",
+"        && texture_layout(desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor())",
+"    {",
+"        let only_free = ONLY_FREE.with(|on| on.get());",
+"        let grow = !only_free || room_lately();",
+"        // SAFETY: the description has the host layout, as below.",
+"        let cut = unsafe {",
+"            crate::pool::texture(",
+"                &host.device,",
+"                (&raw const d).cast(),",
+"                D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32),",
+"                grow,",
+"            )",
+"        };",
+"        if let Some(t) = cut {",
+"            crate::host::name(&t, || {",
+"                format!(\"texture {}x{} f{} flags {:#x} (in a block)\", d.width, d.height, d.format, d.flags)",
+"            });",
+"            return Some(t);",
+"        }",
+"        if only_free && !grow {",
+"            DECLINED.with(|declined| declined.set(true));",
+"            return None;",
+"        }",
+"    }",
+]))
+open(path, "w", encoding="utf-8", newline="").write(src)
+print("resource.rs: OnlyFree, declined_for_room, hosted, host_texture_as")

@@ -1,0 +1,37 @@
+# Repositorio dos documentos e ferramentas do workspace (sobe para o GitHub como o ramo workspace-docs).
+# LISTA DE PERMISSOES: tudo e' ignorado, salvo o que esta' liberado abaixo. Nunca subir: runs/ (capturas e logs),
+# caches, exe, worktrees (wt-*), alvos de build (target-*), a pasta do jogo, dumps de shader.
+/*
+!/.gitignore
+!/.gitattributes
+!/AGENTS.md
+!/docs/
+!/tools/
+!/best/
+!/pipeline.ps1
+!/analyze.ps1
+!/state.ps1
+!/upstream.ps1
+!/notice.ps1
+!/sysmon.ps1
+
+# Das runs, so' o histo'rico e os estados pequenos (o resto da pasta fica ignorado, por inteiro)
+!/runs/
+/runs/*
+!/runs/history.csv
+!/runs/suspects.txt
+!/runs/skip_pipelines.txt
+!/runs/state/
+/runs/state/*
+!/runs/state/upstream-backlog.json
+
+# Dentro do que esta' liberado
+*.exe
+*.dll
+*.bak-*
+*.ansi
+__pycache__/
+*.pyc
+*.tmp
+docs/*.orig
+pipeline.ps1.bak-*

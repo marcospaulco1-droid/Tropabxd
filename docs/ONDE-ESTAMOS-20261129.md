@@ -1,0 +1,44 @@
+# ONDE ESTAMOS — 29/11/2026, 12:00
+
+## Objetivo (pedido do jogador, 29/11)
+> "/goal novo usando esse fork agora que ta carregando tudo: otimizar para **60 fps nativo, FULL FUNCIONAL**, com o
+> ray tracing do ti'tulo. Ta' carregando tudo, so' ta' demorando muito pra carregar, e uns bugs que aparecem durante o
+> carregamento e somem depois. Acho que e' questa~o de otimizar."
+
+Estado do objetivo: **na~o alcançado**. Hoje: 23–28 fps com RT na cutscene, entre paradas de carregamento.
+
+## O que estamos usando agora
+| | |
+|---|---|
+| **Base de jogo** | fork `trustno1-coder/VIctory-NVIDIA` (8.104 estrelas; o que a maioria joga), commit `829188e969` + 2 commits nossos, em `D:\VIctoryWorkspace\wt-nvidia-fork`, ramo **`local/nvidia-rt`** |
+| **Nossos commits no fork** | `c8e76226d` build de diag volta a compilar · `813ed994a` sala das arenas do RT na placa (porte da CoolFox; **ainda na~o rodou em jogo**) |
+| **Exe** | RELEASE do fork (`target-nvidia-fork\release\victory.exe`, co'pia em `diag\` e em `best\`); RT ligado por `VICTORY_BVH_BUILDER=1;VICTORY_ACTIVATE_RAYS=1` |
+| **Melhor run ate' agora** | `runs\20261129-105823` — salva em `best\` com LEIA-ME (exe, launch.json, resumo) |
+| **Pipeline** | `pipeline.ps1 -Tree nvidiafork -Mode play -NoBuild -MaxSeconds 300 -Switches "VICTORY_BVH_BUILDER=1;VICTORY_ACTIVATE_RAYS=1" -Note "..."` |
+| **Pre'-aquecimento de PSOs** | `tools\warm_fork.ps1 -Run <u'ltima run> -Again -Jobs 6` — **sempre antes de uma run**, offline |
+| **Diagnostico** | `pipeline.ps1 -Tree nvidiaforkdiag -Mode diag -NoBuild -MaxSeconds 300 -Switches "..."` (capturas, tempos de GPU, linhas de memo'ria). **Na~o usar `-DeepDiagnostics`**: a camada de validac,a~o recusa uma co'pia BC3→BC7 do ti'tulo que o driver aceita |
+| **CoolFox** | `wt-coolfox-rtx` (`d49968289`): na~o e' mais a base de jogo; fica como fonte de correcoes de RT e refere^ncia de imagem |
+| **GitHub nosso** | `marcospaulco1-droid/Tropabxd` (pu'blico): ramos `nvidia-rt`, `coolfox-rtx`, `coolfox-rt-ports`, `coolfox-cpu-ports`, `coolfox-texture-room`, `coolfox-packed-pages`, `coolfox-class-blocks`, `coolfox-remap-journal`, `workspace-docs` (regras, docs, ferramentas, pipeline) |
+
+## O que esta' provado (com numero)
+- **Fork + RT, release, neste PC** (RTX 5070 Ti, Ryzen 5 7600, 64 GB), cutscene de abertura:
+  - run `105823` (1.496 pipelines pre'-aquecidos): **23–28 fps entre paradas** (quadro 36–46 ms: preparo 24–35, co'pias 10, GPU 2–4, volta 8); 12 paradas > 2 s (56,6 s no total).
+  - run `111649` (3.703 pre'-aquecidos): **19–25 fps por 10+ amostras seguidas**; 6 paradas (20,2 s); **caiu aos 215 s** (leitura de ponteiro nulo dentro do ti'tulo, `VCRUNTIME140.dll+0x1c136` ← game+0x3de6491).
+  - **As paradas de carregamento sa~o compilac,a~o de pipeline**: 0,4 s por pipeline no driver (p90 6 s, p99 13,8 s, ma'ximo 52 s). Cada pre'-aquecimento cortou as paradas e subiu a mediana. Pre'-aquecidos ate' agora: **6.098** de 83.567 conhecidos.
+- **Imagem** (diag run `113635`, 50 capturas): quadro 1300 (rosto) **sem mosaico**, textura completa; quadro 2000 (barco/mar) correto. O jogador confirmou: "na~o tem textura nenhuma bugada agora".
+- **RT do fork no diag**: 25 arenas (1,5 GB) esta'veis; pa'ginas recusadas 2–6 por quadro depois da abertura; `ready` 1,7 ms por quadro.
+- **CoolFox com RT no mesmo trecho**: 5,9 fps (170 ms; preparo 91 ms). Os 3 portes de RT do fork na CoolFox (`coolfoxrtports`): mediana igual, p90 do quadro 580 → 279 ms.
+
+## Onde paramos (o que esta' em curso)
+1. **Codigo**: tudo commitado; push dos ramos para o Tropabxd lanc,ado a`s 12:05 (ver resultado no log).
+2. **Porte da sala de arenas** (`813ed994a`): compila, 5 testes novos + 82 vizinhos passam. **Falta**: rebuild do release, run de 300 s com RT, comparar a cena do barco/mar com a run `111649`.
+3. **Diagnostico do fork** (`113635`): terminou vivo, 263 s, com capturas. **Falta ler**: tempos de GPU por comando no fim (na release a GPU ficou a 100% com quadros de 0,7–2,3 s), e o contexto da queda da run `111649` (o diag na~o caiu).
+
+## Caminho a seguir (ordem)
+1. **Carregar antes, na~o durante** — o pedido principal:
+   a. Continuar o pre'-aquecimento (`warm_fork.ps1 ... -Again` depois de cada run) ate' as runs pararem de revelar pipelines novos; depois avaliar o aquecimento total (83.567; horas, em segundo plano, uma vez por build) e o `-Preload` do launcher do fork.
+   b. Separar o resto da parada: na abertura ha' tambe'm traduc,a~o de shader em jogo (32–55 por run na primeira) e o regime do builder (700–1.900 dispatches por quadro descompactando as estruturas esta'ticas).
+2. **Fluidez na cena do barco/mar**: rodar o porte da sala de arenas; se a GPU seguir a 100%, ler o rank de computes no diag e portar o que o fork tem para isso (o fork ja' tem: arenas posui'das, fim da tempestade de arenas, tamanho compactado por switch).
+3. **A queda aos ~215 s** (ponteiro nulo no ti'tulo): procurar no diag o que vem antes; se for do RT (builder/estrutura compactada), os candidatos esta~o na lista `docs/refs/nvidia-fork/port-list-20261129.md`.
+4. **Da CoolFox para o fork**: `VICTORY_MEMORY_SYNC_SELECTIVE`; as formas wave64 do builder; o que o tradutor da CoolFox faz pelos 196 shaders que o fork recusa.
+5. **60 fps**: so' vale abaixo de 33 ms por quadro. Hoje o quadro limpo e' 36–46 ms na cutscene. Depois dos itens 1–3, medir o regime esta'vel (janela de 900 s) para saber a dista^ncia real. A trava de 30 fps do ti'tulo o fork ja' tira (`VICTORY_TITLE_FPS`).
