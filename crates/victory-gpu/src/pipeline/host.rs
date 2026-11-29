@@ -506,14 +506,18 @@ impl HostPipeline {
         if compute.is_none()
             && shaders
                 .iter()
-                .any(|s| !matches!(s.stage, "vertex" | "pixel" | "mesh"))
+                .any(|s| !matches!(s.stage, "vertex" | "pixel" | "geometry" | "mesh"))
         {
             return refuse(
-                "only vertex, mesh, pixel and compute stages are translated",
+                "only vertex, geometry, mesh, pixel and compute stages are translated",
                 shaders,
             );
         }
         let mesh = find("mesh");
+        let geometry = find("geometry");
+        if mesh.is_some() && geometry.is_some() {
+            return refuse("geometry and mesh stages in one pipeline", shaders);
+        }
         let stages = if let Some(cs) = compute {
             vec![(cs, D3D12_SHADER_VISIBILITY_ALL)]
         } else {
@@ -524,6 +528,7 @@ impl HostPipeline {
             };
             let mut stages = vec![first];
             stages.extend(find("pixel").map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL)));
+            stages.extend(geometry.map(|gs| (gs, D3D12_SHADER_VISIBILITY_GEOMETRY)));
             stages
         };
         if mesh.is_some() && !host()?.mesh_shaders() {
@@ -688,13 +693,8 @@ impl HostPipeline {
         };
         let _samplers = super::library::with_static_samplers(!samplers.is_empty(), places.as_deref());
         let code = |i: usize| {
-            stages.get(i).and_then(|(s, _)| s.translated()).map_or(
-                D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
-                },
-            )
+            stages.get(i).and_then(|(s, _)| s.translated())
+                .map(|t| shader_bytecode(&t.host.dxil)).unwrap_or_default()
         };
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -785,13 +785,9 @@ impl HostPipeline {
                 linked_ms = linked_shader(&mesh_shader.container, MeshLink::Mesh(pixel_dxil))
                     .inspect_err(|error| tracing::warn!(%error, ?shaders, "mesh signature link failed"))
                     .ok()?;
-                let bytecode = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: bytes.as_ptr().cast(),
-                    BytecodeLength: bytes.len(),
-                };
-                ms = bytecode(&linked_ms.dxil);
+                ms = shader_bytecode(&linked_ms.dxil);
                 if let Some(shader) = &linked_ps {
-                    ps = bytecode(&shader.dxil);
+                    ps = shader_bytecode(&shader.dxil);
                 }
             }
             let name = super::library::name(
@@ -830,26 +826,26 @@ impl HostPipeline {
         // that completes each one from the three vertices the vertex
         // shader made. Without it (refused here or by the host) the draws
         // fall back on what `draw` does for rectangles.
+        let vs = &stages[0].0.translated()?.host.dxil;
+        let ps = find("pixel").and_then(|s| s.translated()).map(|t| t.host.dxil.as_slice());
+        let native_gs = geometry.and_then(|s| s.translated()).map(|t| t.host.dxil.as_slice());
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|(s, _)| s.translated());
-            let vs = &stages[0].0.translated()?.host.dxil;
-            match victory_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
+            if native_gs.is_some() {
+                return refuse("a geometry stage drawing rectangle lists", shaders);
+            }
+            match victory_shader::emit::rect_list_gs(vs, ps) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),
             }
         }
+        let gs = native_gs.or(rect_gs.as_deref());
         let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
             // SAFETY: a borrowed pointer the description never releases.
             pRootSignature: unsafe { std::mem::transmute_copy(&root) },
-            VS: code(0),
-            PS: code(1),
-            GS: rect_gs.as_ref().map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
-                D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: gs.as_ptr().cast(),
-                    BytecodeLength: gs.len(),
-                }
-            }),
+            VS: shader_bytecode(vs),
+            PS: ps.map(shader_bytecode).unwrap_or_default(),
+            GS: gs.map(shader_bytecode).unwrap_or_default(),
             BlendState: host_blend(&g.blend, &g.targets),
             SampleMask: g.sample_mask,
             RasterizerState: g.rasterizer,
@@ -873,17 +869,17 @@ impl HostPipeline {
         };
         // A pipeline with the geometry stage has a name of its own in the
         // library; the others keep theirs.
-        let name = |gs: Option<&Vec<u8>>| match gs {
+        let name = |gs: Option<&[u8]>| match gs {
             Some(gs) => super::library::name(
-                "graphics rectangles",
+                if native_gs.is_some() { "graphics geometry" } else { "graphics rectangles" },
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
+                &[vs, ps.unwrap_or_default(), gs],
                 &state,
             ),
             None => super::library::name(
                 "graphics",
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1))],
+                &[vs, ps.unwrap_or_default()],
                 &state,
             ),
         };
@@ -899,7 +895,7 @@ impl HostPipeline {
                 || unsafe { host.device.CreateGraphicsPipelineState(desc) },
             )
         };
-        let mut made = make(&desc, &name(rect_gs.as_ref()));
+        let mut made = make(&desc, &name(gs));
         if made.is_err() && super::library::naming_only() {
             return None;
         }
@@ -1156,6 +1152,10 @@ fn mesh_pipeline(
     } else {
         build(Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, g.depth))
     }
+}
+
+fn shader_bytecode(bytes: &[u8]) -> D3D12_SHADER_BYTECODE {
+    D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() }
 }
 
 /// The bytes of shader code (none for an absent stage).

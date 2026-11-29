@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::UserData;
 use super::bitcode::{Attr, Bin, Cast, Rmw, Tag, Term, V, pred};
 use super::container::SigElement;
-use super::shader::{PROMOTED_CBVS, SLOT_PROMOTED_CBV, Shader, flags};
+use super::shader::{Geometry, PROMOTED_CBVS, SLOT_PROMOTED_CBV, Shader, flags};
 use crate::ShaderError;
 use crate::gfx10::{Dpp, Fields, NULL, Operand};
 use crate::io::{Attribute, Barycentric, Export, Input, Interp, Io, Target};
@@ -38,6 +38,7 @@ mod round16;
 /// DexNom PR 62's size handle (AMD compiler crash on RDNA 4).
 #[path = "lower/amd.rs"]
 pub(super) mod amd;
+mod geometry;
 mod memory;
 pub(super) mod pair;
 
@@ -1412,6 +1413,9 @@ impl<'a> Lower<'a> {
             }
         }
         let mut s = Shader::new(x.native.stage == HwStage::Ps);
+        if let StageIo::Gs(gs) = &x.native.io {
+            s.geometry = Some(Geometry { max_vertices: gs.max_vertices });
+        }
         s.inputs = x.inputs.clone();
         s.outputs = x.outputs.clone();
         // The console's early depth test, where it asks for one and the
@@ -2839,6 +2843,7 @@ impl<'a> Lower<'a> {
                     Some(&input) => self.input(input),
                     // Registers no one set read as zero (the validator
                     // refuses reads of undef).
+                    None if self.s.geometry.is_some() => Val::Missing("a geometry VGPR input"),
                     None => Val::I32(self.s.m.i32(0)),
                 },
             };
@@ -3043,6 +3048,10 @@ impl<'a> Lower<'a> {
 
     /// An input element's channel as declared (16-bit ones as 32-bit floats).
     fn load_any_input(&mut self, id: usize, col: u8) -> Val {
+        self.load_vertex_input(id, col, None)
+    }
+
+    fn load_vertex_input(&mut self, id: usize, col: u8, vertex: Option<u8>) -> Val {
         let e = &mut self.s.inputs[id];
         e.usage |= 1 << col;
         let (int, bit) = (e.comp != 9, e.comp == 1);
@@ -3065,7 +3074,10 @@ impl<'a> Lower<'a> {
             self.s.m.i32(id as u32),
             self.s.m.i32(0),
             self.s.m.i8(col),
-            self.s.m.undef(self.s.t.i32),
+            match vertex {
+                Some(n) => self.s.m.i32(u32::from(n)),
+                None => self.s.m.undef(self.s.t.i32),
+            },
         ];
         let v = self.s.op(
             entry,
@@ -6803,6 +6815,11 @@ impl<'a> Lower<'a> {
     fn inst(&mut self, b: usize, i: usize) -> Result<(), Stop> {
         let inst: &'a Inst = &self.x.p.blocks[b].insts[i];
         let offset = inst.machine.offset;
+        if let Some(gs) = self.x.io.geometry.as_deref()
+            && self.geometry_inst(inst, gs).map_err(|why| unsupported(offset, why))?
+        {
+            return Ok(());
+        }
         // A lifted query's leftovers: a constant, or one of its getters.
         if let Some(&val) = self.rq.dead_sites.get(&(b, i)) {
             let k = self.s.m.i32(val);
