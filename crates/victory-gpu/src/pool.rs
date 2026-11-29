@@ -101,6 +101,20 @@ fn ahead() -> usize {
     *AHEAD.get_or_init(|| std::env::var("VICTORY_RIPE_BLOCKS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(12))
 }
 
+/// Whether a piece is cut from the fullest block that has room for it
+/// (`VICTORY_POOL_FULLEST=0`: from the first one, as before).
+///
+/// Cut from the first block with room, every block keeps some piece as the
+/// title streams textures out, and none is whole to let go: run
+/// 20261129-083039 ended with 7,552 MB in blocks and 4,743 MB of textures
+/// in them, 2,809 MB in ranges of blocks that stayed. Cut from the fullest,
+/// a sparse block empties as its pieces go, and is let go ([`Pool::reclaim`]).
+/// (Hand port of the NVIDIA fork's 5b6d24c76, the part of the blocks.)
+fn fullest_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_FULLEST").is_none_or(|v| v != "0"))
+}
+
 /// Submissions begun and finished ([`crate::host::submissions`]), and how
 /// many blocks to make ahead (0: every block is ripe at once).
 #[derive(Clone, Copy)]
@@ -183,6 +197,9 @@ struct Block<B> {
     /// The end of the highest piece ever taken: above it the memory is as
     /// it was made (zeros).
     used_to: u64,
+    /// The bytes of it that pieces hold now: taken, and not free again
+    /// ([`fullest_first`]).
+    held: u64,
     /// The newest submission begun when it was made ([`Ripe`]).
     made: u64,
     /// When that was (ms).
@@ -229,8 +246,14 @@ impl<B: Clone> Pool<B> {
         }
         self.rested(now);
         let mut found = None;
-        for (i, block) in self.blocks.iter_mut().enumerate() {
-            if let Some(block) = block
+        // The fullest block with room first ([`fullest_first`]), else the
+        // first one with room.
+        let mut order: Vec<usize> = (0..self.blocks.len()).collect();
+        if fullest_first() {
+            order.sort_by_key(|&i| std::cmp::Reverse(self.blocks[i].as_ref().map_or(0, |b| b.held)));
+        }
+        for i in order {
+            if let Some(block) = self.blocks[i].as_mut()
                 && ripe.is(block)
                 && let Some(start) = block.free.take(len, align)
             {
@@ -272,6 +295,7 @@ impl<B: Clone> Pool<B> {
         let block = self.blocks[i].as_mut()?;
         let again = start < block.used_to;
         block.used_to = block.used_to.max(start + len);
+        block.held += len;
         Some((Piece { block: i, start, len }, block.memory.clone(), again))
     }
 
@@ -294,7 +318,7 @@ impl<B: Clone> Pool<B> {
                 self.blocks.len() - 1
             }
         };
-        self.blocks[i] = Some(Block { memory, free: Ranges::new(BLOCK), used_to: 0, made, since: crate::host::now_ms() });
+        self.blocks[i] = Some(Block { memory, free: Ranges::new(BLOCK), used_to: 0, held: 0, made, since: crate::host::now_ms() });
         i
     }
 
@@ -316,6 +340,7 @@ impl<B: Clone> Pool<B> {
             self.resting.pop_front();
             if let Some(block) = self.blocks[piece.block].as_mut() {
                 block.free.give(piece.start, piece.len);
+                block.held = block.held.saturating_sub(piece.len);
                 any |= block.free.whole(BLOCK);
             }
         }
@@ -603,6 +628,46 @@ mod tests {
         assert_eq!(spares(Some([100, 85, 0, 0]), true), SPARE);
         assert_eq!(spares(Some([100, 10, 0, 0]), false), SPARE);
         assert_eq!(spares(None, true), SPARE);
+    }
+
+    /// A piece is cut from the fullest block with room, so that a sparse
+    /// block empties as its pieces go and is let go (the NVIDIA fork's test
+    /// of its 5b6d24c76, adapted).
+    #[test]
+    fn pieces_are_cut_from_the_fullest_block_with_room() {
+        let mut pool: Pool<u32> = Pool::new(SPARE);
+        let made = std::cell::Cell::new(0);
+        let make = || {
+            made.set(made.get() + 1);
+            Some(made.get())
+        };
+        // Two blocks: a quarter of each taken in eight pieces.
+        let mut pieces = Vec::new();
+        for _ in 0..16 {
+            pieces.push(pool.take(BLOCK / 32, 65536, 0, make).unwrap().0);
+        }
+        let first = pieces[0].block;
+        let mut more = Vec::new();
+        while more.len() < 32 {
+            let (p, _, _) = pool.take(BLOCK / 32, 65536, 0, make).unwrap();
+            more.push(p);
+        }
+        assert!(pool.blocks() >= 2);
+        // Every piece of the first block but one back: it is the sparse one.
+        let (sparse, dense): (Vec<Piece>, Vec<Piece>) = pieces.into_iter().chain(more).partition(|p| p.block == first);
+        let kept = sparse[0];
+        for p in sparse.into_iter().skip(1) {
+            pool.give(p, 0);
+        }
+        pool.rested(REST);
+        let (p, _, _) = pool.take(BLOCK / 32, 65536, REST, make).unwrap();
+        assert_ne!(p.block, kept.block, "a new piece goes to a fuller block");
+        assert!(dense.iter().any(|d| d.block == p.block));
+        // The last piece of the sparse block back: the block goes.
+        let blocks = pool.blocks();
+        pool.give(kept, REST);
+        pool.reclaim(2 * REST, 0, true);
+        assert_eq!(pool.blocks(), blocks - 1);
     }
 
     #[test]
