@@ -557,6 +557,36 @@ impl Memory {
         self.stats.gone += 1;
     }
 
+    /// The packed structure at `address` gave way to another one at the same
+    /// address, whose last page is `last`: as [`Memory::gone`], but the pages
+    /// the new one lies on stay where they are, and it takes them as they are.
+    ///
+    /// Given back and placed again, they would go to other places in the
+    /// arenas (the free list hands them out last-in first), while the
+    /// submission that lands the new structure has asked the write watch
+    /// already: the card's directory would still name the old places when
+    /// the builder unpacks the new structure there, and its packed bytes
+    /// would go up to the new places, where nothing unpacks them again. Rays
+    /// then walk packed bytes as nodes until their iteration limit: frames
+    /// of seconds, for as long as such a structure stays in the scene (seen
+    /// when streaming in fast, where new structures often reuse the
+    /// addresses of ones streamed out). (Upstream 49269a799.)
+    fn replaced(&mut self, address: u64, last: u64) {
+        let Some(packed) = self.packed.remove(&address) else { return };
+        for page in address / PAGE..=(address + packed.len - 1) / PAGE {
+            let Some(held) = self.pages.get_mut(&page) else { continue };
+            held.owners = held.owners.saturating_sub(1);
+            // Past the new structure's pages: nobody's, as in `gone`.
+            if page > last && held.owners == 0 && held.theirs {
+                self.free.push((held.copy, held.at));
+                self.pages.remove(&page);
+                // SAFETY: an entry of the directory, under the mutex.
+                unsafe { self.entry(page).write_volatile(0) };
+            }
+        }
+        self.stats.gone += 1;
+    }
+
     /// Whether the packed structure at `address` is still in title memory.
     fn there(&self, address: u64) -> bool {
         let mut header = [0u8; 8];
@@ -707,6 +737,7 @@ impl Memory {
             }
             return;
         };
+        let last = (address + len - 1) / PAGE;
         if let Some(known) = self.packed.get_mut(&address) {
             let soon = known.frame + AGAIN >= self.frame;
             known.frame = self.frame;
@@ -714,10 +745,9 @@ impl Memory {
                 return;
             }
             if known.header != header {
-                self.gone(address);
+                self.replaced(address, last);
             }
         }
-        let last = (address + len - 1) / PAGE;
         if !self.packed.contains_key(&address) {
             self.packed.insert(address, Packed { frame: self.frame, len, header });
             self.packed_order.push(address);
