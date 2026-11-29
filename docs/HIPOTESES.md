@@ -1165,3 +1165,9 @@ IMAGEM DA FAIXA AO AR LIVRE (folhas capture/sheet-barco-1 a 3): ce'u, a'gua, som
 | quedas de luz (faixa 1,0-2,0 ao ar livre) | 1 de 151 (-23%) | 0 de 142 |
 A luz da a'gua em blocos NA'O e' a causa do salpicado: sem ela a a'gua fica mais escura e o salpicado aparece em mais quadros (mesma forma: faixas de a'gua em a^ngulo rasante ao redor do barco). A faixa 1,0-2,0 ao ar livre: esta'vel (1 queda leve em 151).
 PROXIMO (H13i, em curso 14:12): VICTORY_AMBIENT_SPECULAR=0 (estimativa do reflexo); depois VICTORY_AMBIENT_CHROMA_SCRUB=1.
+
+
+## H13i - REFUTADA 20261129 14:20 (run 20261129-140743: mesma diag do barco com VICTORY_AMBIENT_SPECULAR=0; launch.json: VICTORY_AMBIENT_SPECULAR=0)
+salpicos na janela: verdes 9.603, rosas 3.036 (135146: 8.183 / 707; 140106: 25.988 / 5.318); quadros com mais de 200: 15 (9 e 23). DENTRO DA VARIAC,A~O entre runs: a estimativa do reflexo na~o e' a causa. LIC,A'O DE ME'TODO: a cena na~o e' determini'stica e o total de salpicos varia de 8 a 26 mil entre runs iguais (140743 entrou no mundo no quadro 783, 135146 no 860: a mesma janela ca'i em planos diferentes); so' um resultado perto de ZERO conta como conserto (regra 12).
+ONDE NASCE (por eliminac,a~o): os tre^s stand-ins da camada (luz da a'gua em blocos, estimativa difusa com faixa, estimativa do reflexo) na~o mudam o salpicado -> ele vem do ca'minho de reflexo do pro'prio ti'tulo (a'gua: `sr_denoising:CS_TemporalResolve2_Water`, `sr_tracing:CS_RayPrePass_Water_SSR`, `CS_DeferredFallbacksWater_SkyProbe`; superfi'cies brilhantes: as varia'rvores `TL_PS_*_GLINTS_*` - 16 na cena). Branco/amarelo = brilho de sol correto; vermelho e verde = lixo.
+TESTE EM CURSO (H13j): a mesma cena SEM o builder de RT -> se o salpicado sumir, vem do reflexo trac,ado lendo estrutura errada (mesma causa raiz do piscar); se ficar, e' traduc,a~o de shader.
