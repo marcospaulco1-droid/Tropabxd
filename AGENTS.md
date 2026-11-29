@@ -214,6 +214,13 @@ Substitui a decisao de 26/11 no que diz respeito a BASE DE JOGO. As demais regra
 - Onde: worktree `D:\VIctoryWorkspace\wt-nvidia-fork`, ramo `local/nvidia-rt`, criado de `829188e969` (main do
   fork em 29/11). Arvore `nvidiafork` no `pipeline.ps1` (ambiente = perfil padrao do `scripts/play-foxhound.ps1`
   do fork, sem DLSS/FG; RT por `-Switches "VICTORY_BVH_BUILDER=1;VICTORY_ACTIVATE_RAYS=1"`).
+- ATUALIZACAO 29/11 20:40 (mesma decisao, base promovida dentro do mesmo fork, pelo pedido permanente de integrar as
+  melhorias): a arvore que o jogador abre e' a `nvidiafork5` (wt-nvidia-fork5, ramo `local/nvidia-rt5` = hotfix +
+  main f72cec771 + PRs #3067 #3063 #3058 #2993 #3070 #3068 #3066 #3064 #3062 #3065 #3069 #3073 #3074 #3061), com
+  aliasing e gemeos preguicosos em 0 e `VICTORY_AMBIENT_FLOOR=0.25`. Validado no dia: 16,4 fps de mediana COM RT e
+  imagem correta (195604), piscar do escritorio morto pelo piso (200840), imagem lavada e pontos verdes/roxos tirados
+  pelo aliasing off (H14b/H14c, issue #1976). A `nvidiafork` fica como referencia. `VICTORY_ROOT_BIND_CACHE` (PR
+  #3068) fica DESLIGADO (H14a).
 - O que o fork tem e a CoolFox nao tem: maquinaria de submissao ~4x mais barata, texturas virtuais do titulo
   carregando por inteiro, teto de 30 fps do titulo tiravel (`VICTORY_TITLE_FPS`), menu F1, DLSS/FG (opt-in).
 - O que a CoolFox tem e o fork precisa receber (porta a mao, uma por run): sala na placa para arenas do RT com

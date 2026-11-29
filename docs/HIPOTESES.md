@@ -1394,3 +1394,59 @@ FALTA: aquecimento total da C3 (85 mil, ~35 min) e as runs.
 - tools\register_fork_tree.py (formato novo: `<nome> <sufixo> <origem> --com "..." "..." [--env ...] [--need ...]`): confere a sintaxe do
   pipeline NOVO antes de gravar (29/11 17:49: uma aspa a mais no need deixou 5 erros e foi preciso voltar a copia).
 - tools\survey_c.ps1, tools\drives.ps1, tools\move_folder_to_d.ps1, tools\move_to_d.ps1: levantamento e mudanca de pastas de C: para D:.
+
+## H14b/H14c - ALIASING E A IMAGEM 20261129 19:30 (runs 191643 e 192418)
+- H14b (191643): C3 com VICTORY_ALIAS_TARGETS=0 (deixei VICTORY_LAZY_TWINS=1): PISCADAS DO ESCRITORIO 0-3 por 10 s
+  (antes 20-36), mas a GPU passou a esperar amostras de 759 a 1.963 ms e a mediana caiu a 5,9 fps.
+- H14c (192418): os dois em 0 (padrao do hotfix): 15,6 fps (preparo 37 ms, GPU 8,7 ms, p90 136) - custo ~0,4 fps contra
+  aliasing ligado - e o PISCAR DO ESCRITORIO VOLTOU (19-42 por 10 s, celulas da borda direita, quadros 745-747 estilo).
+- LEITURA: o piscar so' some com ALIAS=0 E LAZY=1 (configuracao que nao fecha o orcamento); aliasing ligado lava a
+  imagem e poe pontos verdes/roxos (issue #1976). Padrao adotado: os dois em 0 (tools\_image_defaults.py, arvores
+  nvidiafork3/4/5). A CAUSA DO PISCAR E' OUTRA: suspeitos VICTORY_AMBIENT_FLOOR ausente (#3073, na C6) e os switches de
+  traducao do PR #2493 (QUAD_DIVERGENT, WAVE_WIDE, LDS_LAST_RESORT).
+
+## H14d - REFUTADA 20261129 19:45 (run 193953): PACOTE DE CPU DAS ISSUES #2842/#3271 NAO AJUDA ESTE PC
+- C3 + FILL_TITLE=1, GPU_DETILE=1, HEAP_HOOKS=1, SETTLE_UNLOCKED=1, WAIT_SPIN=500, READ_BACK_POOL=1, TABLE_SAME=1,
+  ROOT_SAME=1, ROOT_TAILS=1, THIN_COALESCE=1 (confere no launch.json): 14,5 fps contra 15,9 do controle 192418;
+  preparo 37 ms IGUAL, GPU 8,7 -> 12,5 (o GPU_DETILE empurra o destile pra placa), copias 13,9 -> 15,2.
+- LEITURA: no relato deles (i7-10700KF/RTX 3070 e RTX 3070, mundo aberto com 8-10 mil draws/quadro) o pacote da +40%;
+  aqui (Ryzen 5 7600, abertura com 1,4-5,1 mil draws) nao muda o preparo. Switch esgotou: o caminho para mais fps e'
+  arquitetura (repartir o preparo por threads - item 1 do What is next do fork), nao switch.
+
+## C6 (nvidiafork5) - RUN 20261129 19:56 (195604) E H15a - CONFIRMADA 20261129 20:14 (200840)
+- C6 (C5 + main novo 05d1c5641/f72cec771 + #3064 #3062 #3065 #3069 #3073 #3074 #3061; 2825f93c): 16,4 fps de mediana
+  (preparo 36 ms, GPU 7,5 ms, p90 126) - a MELHOR run com a imagem correta ate' aqui; o piscar do escritorio continua
+  (14-40 por 10 s) e os brilhos verde/magenta de interior nao mudaram visivelmente.
+- H15a (200840): C6 + VICTORY_AMBIENT_FLOOR=0.25: O PISCAR DO ESCRITORIO SUMIU (0-4 por 10 s nas janelas de 70 a
+  130 s). Fase a fase (/tmp/phase.py): escritorio 23,1 -> 23,4 fps (custo ZERO); barco 16,4 -> 13,1 mas com a cena em
+  ponto diferente (3.302 contra 4.108 draws: comparacao invalida). CAUSA DO PISCAR: a estimativa de luz indireta
+  colapsando (o resolve a segura no piso). ADOPTADO no ambiente da nvidiafork5 (tools\_ambient_floor_on.py).
+- CUIDADO do registro: a regex da chave de aquecimento do pipeline (xlatKeyRe) nao cobria os 31 KEYED do fork
+  (QUAD_DIVERGENT, NAN_SCRUB, BVH_...); um -WarmOnly com um deles mudado dizia cache pronto sem traduzir. Corrigido
+  em tools\_xlat_key_fork.py (lista lida do shader_cache.rs da fork5). A passada de verificacao antes do jogo ja
+  protegia as runs de jogo.
+
+## H15b - REFUTADA SEM RUN 20261129 20:21 (pre-compilacao 201809): QUAD_DIVERGENT=0 RECUSA 5.782 PROGRAMAS
+- Com VICTORY_QUAD_DIVERGENT=0 a pre-compilacao da chave nova: 20.203 traduzidos, 5.782 nao traduzem (contra 195 com
+  o padrao ligado). Desligar o suspeito 1 do PR #2493 destruiria a imagem (milhares de shaders a menos); o padrao e'
+  necessario. Os brilhos verde/magenta de interior ficam sem conserto por switch hoje (AMBIENT_CHROMA_SCRUB=1 ja
+  testado pelo autor do PR e nao tira; LDS_LAST_RESOPT e' opt-in para recusados e deixa lixo). Aguardar correcao
+  upstream (bissect do autor do #2493) ou portar quando sair.
+
+## H15c - REFUTADA 20261129 20:29 (run 202214): LEAVE_OUT vazio = 1,4 fps (GPU a 2,3 s por quadro)
+- C6 com VICTORY_LEAVE_OUT vazio (nevoa de calor e defrag do heap rodando; pedido do jogador: nada capado): mediana
+  1,4 fps, 14 paradas somando 46 s; a GPU passa a 633-2.480 ms por quadro (o resto do quadro e' normal: preparo 41 ms).
+- O fork desliga os dois passos tambem porque a nevoa de calor borra blocos de pixels (incluindo na agua). Ficam
+  desligados ate' haver correcao upstream; o custo de rodar hoje e' ~12x o fps.
+
+## H16a - INCONCLUSIVA/REFUTADA 20261129 20:35 (run 202942): FAIXA 1,0-1,5 NAO CONSERTA A PRAIA
+- C6 + piso 0,25 + VICTORY_AMBIENT_RT=1,0,1,5: estouro na praia (janelas 131-171 s) 39/17/5/36 contra 16/16/1/11 da
+  C6; fps 12,9 (GPU 21,3 ms). Mantida a faixa 1,0-2,0 (validada contra o flicker em H13b2).
+- CAVETA DE MEDIDA do dia: a mediana do barco varia entre runs porque o progresso nao e' deterministico (H15a: menos
+  draws e MAIS GPU que o controle = outra tomada da cena). Comparacao de fps so' fase a fase com draws parecidos
+  (como no escritorio: ~1.490 draws nas duas).
+- RESUMO DO DIA (29/11 noite): base de jogo promovida a nvidiafork5 (C6). Consertos validados: imagem lavada e pontos
+  verdes/roxos de reflexo (aliasing off, #1976), piscar do escritorio (piso de luz 0,25, #3073), PRs #3064/#3062/#3065/
+  #3069/#3073/#3074 + main f72cec771. Refutados: pacote de CPU (H14d), QUAD_DIVERGENT=0 (5.782 recusas), LEAVE_OUT
+  vazio (1,4 fps; GPU a 2,3 s). Abertos: praia estourada com RT, brilhos verde/magenta de interior (#2493, upstream),
+  pontos vermelhos na farda (H13s), texturas carregando na cutscene (ritmo do titulo).
