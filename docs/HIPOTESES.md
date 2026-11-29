@@ -1450,3 +1450,23 @@ FALTA: aquecimento total da C3 (85 mil, ~35 min) e as runs.
   #3069/#3073/#3074 + main f72cec771. Refutados: pacote de CPU (H14d), QUAD_DIVERGENT=0 (5.782 recusas), LEAVE_OUT
   vazio (1,4 fps; GPU a 2,3 s). Abertos: praia estourada com RT, brilhos verde/magenta de interior (#2493, upstream),
   pontos vermelhos na farda (H13s), texturas carregando na cutscene (ritmo do titulo).
+
+## H16b - PARCIALMENTE CONFIRMADA 20261129 20:55 (run 204836): TEXTURES_IN_PC=1 SEGURA A PLACA CHEIA SEM QUEBRAR
+- C6 + VICTORY_TEXTURES_IN_PC=1, run longa (480 s pedidos): 331 s no mundo VIVA, ZERO 0x80070057, GPU nunca presa;
+  o spill ativou ("texture uploads are spilling into system memory") e a memoria compartilhada com a placa foi a
+  9,4 GB (commit 37,7 GB) em vez de derrubar o processo - exatamente o estado que quebrava a C5 (aceite acima da
+  linha) e as issues #3254/#3320/#3323. fps 14,2 (preparo 38 ms, GPU 13,3 ms); piscadas do escritorio 6-15 por
+  10 s (um pouco acima das 0-4 da H15a; dentro da variabilidade). A run acabou com o MENU F1 ABERTO (quadros
+  identicos de 270 s ao fim; "settings menu: saved") - alguem em casa mexeu; encerramento por interacao, nao defeito.
+- LEITURA: para SESSOES LONGAS de uso normal, TEXTURES_IN_PC=1 e' a defesa contra o bug da linha da VRAM. Custo
+  visto: nenhuma quebra; mediana de fps nao comparavel (cena em outro ponto). ADOPTAR em run futura longa; o mar
+  na cena do barco aparece inteiro na folha de contatos 180-275 s (nenhum quadro com a agua sumida).
+
+## H16c - FORK6 (nvidiafork6) EM COSTURA 20261129 21:00
+- local/nvidia-rt6 = rt5 + merge do PR #3102 (tuning-v3: CBV_ROOT/CBV_CARD - constantes por root SRVs em vez de
+  ~12.000 tabelas de descritor refeitas por quadro; no PC do autor a thread que submete caiu de 114 para 90 ms e as
+  esperas pela placa de 41 para 3 ms). Merge de 56 commits com 175 blocos de conflito em 36 arquivos; resolvidos a
+  mao com a regra: nosso lado e' o mais novo (validado hoje), o lado do PR entra onde traz a maquinaria nova
+  (CBV_ROOT/CARD, PAGE_STAMPS, LIST_VIEWS, THIN_ACTIVE, HDR10, teleport, XMA/APU acelerados); imports em uniao.
+  Ainda em costura (agente + cargo check). CBV_ROOT muda a chave do cache: pre-compilar e aquecer de novo quando
+  costurar.
