@@ -767,6 +767,10 @@ pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), 
 /// new ones, since the start.
 pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
 
+/// Host copies made while the card had no room for new ones because a block
+/// the pool holds had a free range for them, since the start.
+pub(crate) static HEAP_TEXTURES_FREE_RANGE: AtomicU64 = AtomicU64::new(0);
+
 /// Whether a pass over the textures picked by index on a full card holds
 /// back the slots that need a new host copy (`VICTORY_FULL_CARD_PASS=0`:
 /// no, as before: they stay due, each pass looks at the same ones again
@@ -2693,12 +2697,34 @@ impl State {
         HEAP_TEXTURE_STAGE_BUDGET[0].store(bytes_at_most, Ordering::Relaxed);
         HEAP_TEXTURE_STAGE_BUDGET[1].store(effective_bytes_at_most, Ordering::Relaxed);
 
+        // While the card has no room for a block of texture memory, a host
+        // copy is cut only from a block the pool holds (`crate::resource::OnlyFree`):
+        // it takes no memory that was not taken. One that would take a block
+        // of its own is declined, and waits as before. A bake samples its
+        // inputs at once and goes on as it did.
+        let only_free = sync.is_none().then(crate::resource::OnlyFree::new);
         let began = std::time::Instant::now();
         if sync.is_none() {
             BAKE_SERVED.store(0, Ordering::Relaxed);
         }
         let mut served = true;
         for (index, write) in due {
+            // A host copy declined for want of room: the slot stays due and is
+            // looked at again later, as when its upload could not be staged.
+            macro_rules! declined_for_room {
+                () => {
+                    if crate::resource::declined_for_room() {
+                        refused += 1;
+                        host.texture_slot_held(index, write, frame + most);
+                        if refused > 1024 {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+            }
+            // (What was asked of another slot before is not this slot's.)
+            let _ = crate::resource::declined_for_room();
             if SPENT.load(Ordering::Relaxed) >= effective_bytes_at_most || began.elapsed() > span {
                 served = false;
                 break;
@@ -2766,10 +2792,15 @@ impl State {
             }
             let mut partly = None;
             let mut there = None;
+            // The bytes of the placed texture the slot views, to ask whether a
+            // block the pool holds has a free range for it; for any other view
+            // the most there is, which fits nothing.
+            let mut size = u64::MAX;
             if let Some(View::Placed(false, resource, desc)) = heap.handle(index).and_then(crate::descriptor::view) {
                 let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
                 let first = crate::resource::first_mip(&desc);
                 let len = crate::resource::placed_bytes_from(&resource, first).unwrap_or(1);
+                size = len;
                 let mapped = crate::texture::mapped_bytes(address as *const u8, len as usize);
                 if mapped == 0 {
                     HEAP_TEXTURES_AWAY.fetch_add(1, Ordering::Relaxed);
@@ -2819,7 +2850,15 @@ impl State {
             if !room {
                 let has_its_texture = reupload_when_full()
                     && heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle));
-                if !has_its_texture {
+                // And without room for a block of its own, a texture that a block
+                // the pool holds has a free range for is made all the same: that
+                // takes no memory that was not taken (the cut itself decides; one
+                // that does not fit after all is declined below and waits). The
+                // host's copy may lie a little past the title's bytes (alignment).
+                let in_a_free_range = !has_its_texture
+                    && only_free.is_some()
+                    && crate::pool::free_fits(size.saturating_add(64 << 10));
+                if !has_its_texture && !in_a_free_range {
                     refused += 1;
                     if full_card_pass() {
                         // Held back for the frames of about four seconds
@@ -2834,13 +2873,25 @@ impl State {
                     }
                     continue;
                 }
-                let n = HEAP_TEXTURES_REUPLOADED_FULL.fetch_add(1, Ordering::Relaxed) + 1;
-                if n == 1 || n.is_multiple_of(500) {
-                    tracing::info!(
-                        so_far = n,
-                        slot = index,
-                        "a texture already on the card is brought up to date although the card has no room for new ones"
-                    );
+                if has_its_texture {
+                    let n = HEAP_TEXTURES_REUPLOADED_FULL.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n == 1 || n.is_multiple_of(500) {
+                        tracing::info!(
+                            so_far = n,
+                            slot = index,
+                            "a texture already on the card is brought up to date although the card has no room for new ones"
+                        );
+                    }
+                } else {
+                    let n = HEAP_TEXTURES_FREE_RANGE.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n == 1 || n.is_multiple_of(1000) {
+                        tracing::info!(
+                            so_far = n,
+                            slot = index,
+                            bytes = size,
+                            "a texture is cut from a free range of a block the pool holds although the card has no room for new ones"
+                        );
+                    }
                 }
             }
             // Gate new host texture creation / staging on commit reserve after
@@ -2876,12 +2927,14 @@ impl State {
                 });
                 (view, None)
             };
+            declined_for_room!();
             let at_once = || {
                 if (late || bake_key.is_some()) && let Some(handle) = heap.handle(index) {
                     let _ = host.mirror(index, handle, true);
                 }
             };
             let placed = view.as_ref().and_then(crate::descriptor::host::placed_texture);
+            declined_for_room!();
             if crate::residency::upload_refused() {
                 served = false;
                 break;
@@ -2895,6 +2948,7 @@ impl State {
                 }
             };
             let texture = crate::resource::host_resource(resource);
+            declined_for_room!();
             if crate::residency::upload_refused() {
                 served = false;
                 break;

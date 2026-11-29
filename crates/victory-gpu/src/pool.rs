@@ -151,6 +151,14 @@ impl Ranges {
         Some(at)
     }
 
+    /// Whether `take` would find a place for `len` bytes at a multiple of
+    /// `align` (it does not take it).
+    fn fits(&self, len: u64, align: u64) -> bool {
+        self.0.values().zip(self.0.keys()).any(|(&size, &start)| {
+            start.next_multiple_of(align) + len <= start + size
+        })
+    }
+
     fn give(&mut self, mut start: u64, mut len: u64) {
         if let Some((&before, &size)) = self.0.range(..start).next_back()
             && before + size == start
@@ -335,6 +343,16 @@ impl<B: Clone> Pool<B> {
         }
     }
 
+    /// Whether [`Self::take_ripe`] would cut `len` bytes at a multiple of
+    /// `align` from a block the pool holds, of the ripe ones: no block would
+    /// be made for it (it does not cut it).
+    fn free_fits(&self, len: u64, align: u64, ripe: Ripe) -> bool {
+        if len == 0 || len > if ripe.ahead > 0 { BLOCK } else { BLOCK / 2 } {
+            return false;
+        }
+        self.blocks.iter().flatten().any(|block| ripe.is(block) && block.free.fits(len, align))
+    }
+
     fn blocks(&self) -> usize {
         self.blocks.iter().flatten().count()
     }
@@ -362,10 +380,25 @@ pub(crate) fn texture_room() -> u64 {
     (lock(&TEXTURES).blocks() as u64 * BLOCK).saturating_sub(HELD.load(Ordering::Relaxed))
 }
 
-/// For the memory line: blocks of textures and of staging buffers, in MiB.
+/// For the memory line: blocks of textures, the bytes of them no texture
+/// holds, and blocks of staging buffers, in MiB.
 #[cfg(feature = "diagnostics")]
-pub(crate) fn memory() -> [u64; 2] {
-    [lock(&TEXTURES).blocks() as u64 * (BLOCK >> 20), lock(&STAGING).blocks() as u64 * (BLOCK >> 20)]
+pub(crate) fn memory() -> [u64; 3] {
+    let textures = lock(&TEXTURES);
+    [
+        textures.blocks() as u64 * (BLOCK >> 20),
+        (textures.blocks() as u64 * BLOCK).saturating_sub(HELD.load(Ordering::Relaxed)) >> 20,
+        lock(&STAGING).blocks() as u64 * (BLOCK >> 20),
+    ]
+}
+
+/// Whether a texture of `len` bytes would be cut from a block the pool holds
+/// now, at the alignment small textures take: no block would be made for it.
+/// Asked by the pass that brings textures picked by index up to date when
+/// the card has no room for a new block ([`crate::resource::OnlyFree`]);
+/// the cut itself decides under the pool's lock ([`texture`]).
+pub(crate) fn free_fits(len: u64) -> bool {
+    lock(&TEXTURES).free_fits(len, 64 << 10, Ripe::now())
 }
 
 /// Part of a block of mapped upload memory, back in the pool when dropped.
@@ -495,7 +528,11 @@ fn give_back_with(texture: &ID3D12Resource, piece: Piece) {
 }
 
 /// A texture of `desc` (no target, depth or unordered access) in a block;
-/// `None`: not pooled, or the host refused.
+/// `None`: not pooled, or the host refused. A piece of a block the pool
+/// holds is always cut: it takes no memory that was not taken. A block
+/// made for it is another 64 MiB of the card's memory, so it is made only
+/// when `grow` says the card has room (`None` otherwise, and the pool asks
+/// no more for a while: its free ranges stay usable).
 ///
 /// # Safety
 /// `desc` is a valid description.
@@ -503,6 +540,7 @@ pub(crate) unsafe fn texture(
     device: &ID3D12Device,
     desc: *const D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
+    grow: bool,
 ) -> Option<ID3D12Resource> {
     if !on() {
         return None;
@@ -523,6 +561,9 @@ pub(crate) unsafe fn texture(
     }
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let (piece, heap, again) = lock(&TEXTURES).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || {
+        if !grow {
+            return None;
+        }
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: BLOCK,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
@@ -595,6 +636,80 @@ mod tests {
         assert!(!r.whole(1024));
         r.give(100, 28);
         assert!(r.whole(1024));
+    }
+
+    /// A piece fits where `take` would cut it, and nowhere else: not past the
+    /// end of the free range, and not without what the alignment skips.
+    #[test]
+    fn a_range_fits_what_take_would_cut_and_no_more() {
+        const K: u64 = 1024;
+        let mut r = Ranges::new(1024 * K);
+        assert!(r.fits(1024 * K, 64 * K));
+        assert!(!r.fits(1024 * K + 1, 64 * K));
+        assert_eq!(r.take(256 * K, 64 * K), Some(0));
+        assert!(r.fits(768 * K, 64 * K));
+        assert!(!r.fits(768 * K + 1, 64 * K));
+        // A free range from 100 KiB: at a multiple of 64 KiB a piece starts
+        // at 128 KiB, so 896 KiB is the most that fits, not 924.
+        let mut r = Ranges::new(1024 * K);
+        assert_eq!(r.take(100 * K, 4 * K), Some(0));
+        assert!(r.fits(896 * K, 64 * K));
+        assert!(!r.fits(896 * K + 1, 64 * K));
+        assert!(r.fits(924 * K, 4 * K));
+        // In two ranges (4 KiB, and 720 KiB from 304 KiB), the larger one
+        // alone: not their sum.
+        let mut r = Ranges::new(1024 * K);
+        assert_eq!(r.take(4 * K, 4 * K), Some(0));
+        assert_eq!(r.take(300 * K, 4 * K), Some(4 * K));
+        r.give(0, 4 * K);
+        assert!(r.fits(720 * K, 4 * K));
+        assert!(!r.fits(720 * K + 1, 4 * K));
+    }
+
+    /// With no block to make, a piece is cut only from a block the pool
+    /// holds, of the ripe ones, and the question says so beforehand.
+    #[test]
+    fn with_no_block_to_make_a_piece_comes_only_from_what_the_pool_holds() {
+        let mut pool: Pool<u32> = Pool::new(SPARE);
+        let none = || None;
+        // Nothing held, nothing to make: nothing, and nothing fits. (A block
+        // that was not made is not asked for again for 500 ms, as after a
+        // failed one; the clock goes past that here.)
+        const T: u64 = 1000;
+        assert!(pool.take(4096, 4096, T, none).is_none());
+        assert!(!pool.free_fits(4096, 4096, Ripe::ALL));
+        const M: u64 = 1024 * 1024;
+        let (piece, _, _) = pool.take(M, 65536, T + 500, || Some(1)).unwrap();
+        assert!(pool.free_fits(M, 65536, Ripe::ALL));
+        // The rest of that block, with nothing to make: 15 MiB, then the most
+        // a cut takes without blocks made ahead (half a block), then the last 16.
+        let (a, _, _) = pool.take(15 * M, 65536, T + 500, none).unwrap();
+        assert_eq!(a.block, piece.block);
+        assert!(!pool.free_fits(33 * M, 65536, Ripe::ALL));
+        assert!(pool.free_fits(32 * M, 65536, Ripe::ALL));
+        let (b, _, _) = pool.take(32 * M, 65536, T + 500, none).unwrap();
+        assert_eq!(b.block, piece.block);
+        assert!(pool.free_fits(16 * M, 65536, Ripe::ALL));
+        let (rest, _, again) = pool.take(16 * M, 65536, T + 500, none).unwrap();
+        assert_eq!((rest.block, again), (piece.block, false));
+        // Full: not a byte more, and the question says so.
+        assert!(!pool.free_fits(1, 65536, Ripe::ALL));
+        assert!(pool.take(1, 65536, T + 500, none).is_none());
+        // Given back and rested, it fits again (while the block that was not
+        // made is still not asked for: a free range needs none).
+        pool.give(rest, T);
+        assert!(!pool.free_fits(65536, 65536, Ripe::ALL));
+        let (again, _, _) = pool.take(16 * M, 65536, T + REST, none).unwrap();
+        assert_eq!((again.block, again.start, again.len), (rest.block, rest.start, rest.len));
+        // A block made at a submission that has not finished is not asked of
+        // until it has (a block every submission begun before its making has
+        // left behind).
+        let unripe = Ripe { started: 7, finished: 0, ahead: 0 };
+        let (late, _, _) = pool.take_ripe(1024 * 1024, 65536, T + 2000, unripe, || Some(2)).unwrap();
+        assert_ne!(late.block, piece.block);
+        let asking = |finished| pool.free_fits(1024 * 1024, 65536, Ripe { started: 0, finished, ahead: 1 });
+        assert!(!asking(6));
+        assert!(asking(7));
     }
 
     #[test]
@@ -724,7 +839,7 @@ mod tests {
             ..Default::default()
         };
         // SAFETY: a valid description.
-        let Some(t) = (unsafe { texture(&host.device, &desc, D3D12_RESOURCE_STATE_COMMON) }) else { return };
+        let Some(t) = (unsafe { texture(&host.device, &desc, D3D12_RESOURCE_STATE_COMMON, true) }) else { return };
         assert_eq!(crate::host::references(&t), 1, "what the texture holds is no reference to it");
         let resting = || lock(&TEXTURES).resting.len();
         let before = resting();
