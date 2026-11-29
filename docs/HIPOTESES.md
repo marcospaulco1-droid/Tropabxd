@@ -1304,3 +1304,93 @@ ACHADO SOBRE O NOSSO AMBIENTE: o launcher do fork (`victory play`, play.rs) tem 
 FEITO: worktree wt-nvidia-fork3, ramo **local/nvidia-rt3 = nvidia-rt2 (hotfix) + #3067 (2 commits) + #3063 (2 commits de shader; o 3o, so' padro~es do launcher, conflitou em play.rs/play-foxhound.ps1 e ficou de fora: os switches vao pelo ambiente da a'rvore) + #3058 + #2993 + #3070**. Dois conflitos do #3063 com o #3067 em shader_cache.rs eram unia~o pura (os dois acrescentam "se o switch esta' ligado, acrescenta a chave" no mesmo ponto; e os dois nomes na lista do teste): resolvidos mantendo os dois blocos. ERRO MEU peguei a tempo: o primeiro `cherry-pick --continue` gravou o commit COM OS MARCADORES (a edic,a~o da ferramenta na~o tinham sido aplicada e o comando seguinte seguiu); corrigido com amend e conferido: 0 marcadores no repositorio e no commit (cd159b467). LIC,A,O: nunca encadear `git add` + `--continue` depois de uma edic,a~o na mesma chamada; conferir `grep -c '<<<<<<<'` ANTES de gravar.
 TESTES DA C3: tradutor (victory-shader) **465 testes, 0 falhas**; shader_cache 10 de 11 - a que falha ("every_switch_of_the_translator_is_in_the_key": VICTORY_SCALAR_SPLITS na~o e' mais lido pelo tradutor) **ja' falha no pro'prio hotfix** (wt-nvidia-fork2 cita o nome no teste e o tradutor na~o o le^ em nenhuma a'rvore). Pre'-compilac,a~o da C3: 25.767 traduzidos, **218 na~o traduzem** (era 219: o programa de sombra do #2993 passou a traduzir). Exe release com INVERTED_MISS, COHERENT_GLC, LOOP_LIMIT_OF e NAN_SCRUB no bina'rio. Arvore **nvidiafork3** registrada (tools\register_fork_tree.py; sintaxe 0 erros; need/env 50/38) com VICTORY_NAN_SCRUB=1, VICTORY_BVH_INVERTED_MISS=1, VICTORY_BVH_COHERENT_GLC=1 e VICTORY_SHADER_LOOP_LIMIT_OF=caa78b8ca62bc3d6:32,28918b7150a7aad5:32 no ambiente. Ramo no GitHub: nvidia-rt3 (5c7f15250, com o #3070).
 FALTA: aquecimento total da C3 (85 mil, ~35 min) e as runs.
+
+## H13v - REFUTADA 20261129 18:14 (run 20261129-181145): AQUECIMENTO TOTAL NAO SERVE A RUN; O QUE A RUN CARREGA E' A BIBLIOTECA
+- Aqueci os 88.573 pipelines da C3 (nvidiafork3) em 2600 s com o exe `target-nvidia-fork3\release\victory.exe` e abri o jogo: 0,2 fps durante os
+  300 s, 2.217 PSOs compilando em jogo a 1.836 ms cada ("made=1227 loaded=30"). A run nao valia.
+- Causas medidas: (1) o cache do Direct3D e' POR CAMINHO DO EXE (`%LOCALAPPDATA%\D3DSCache\<hash>\*.dxcache`: a copia release escreveu em
+  `ad4f50cbf87110ef`, 2,17 GB; o jogo roda a copia diag e usa `3eddddeb5faef2e4`, 0,57 GB); (2) uma run nova so' carrega rapido o que esta' na
+  biblioteca do fork (`host-pipelines.bin` no cache da arvore): a hotfix 171611 abriu com "host pipeline library loaded bytes=267146046 ...
+  made=0 loaded=3069" porque tinha a biblioteca das duas runs de jogo anteriores, nao por causa do aquecimento.
+- Aquecimento certo (medido, run 183249): `VICTORY_WARM_SHARED=1` + `victory warm --used --again` COM O EXE QUE O PIPELINE ABRE
+  (`<target>\diag\victory.exe`): 3.066 pipelines da abertura guardados na biblioteca em 340 s; o jogo abriu com "host pipeline library loaded
+  bytes=277796248 ... made=0 loaded=3086". A arvore nova recebe livro + biblioteca + shaders copiados da arvore com a mesma traducao (C5:
+  `loaded=3091 made=0`). Regra escrita no AGENTS.md.
+- Efeito colateral medido do aquecimento total: os caches de shader ficavam em C: - `%LOCALAPPDATA%\D3DSCache` 63,7 GB (33,7 GB so' em 29/11,
+  um `.dxcache` de 14 GB) e `%LOCALAPPDATA%\NVIDIA\DXCache` 35,8 GB (29 GB da familia do victory.exe) - e C: ficou com 26 GB livres de 499.
+  Ver "C: - 29/11 18:40" abaixo.
+
+## C3 (nvidiafork3) - RUN VALIDA 20261129 18:32 (run 20261129-183249; hotfix + PRs #3067 #3063 #3058 #2993 #3070 + NAN_SCRUB, aliasing e dobramento ligados; RT, faixa 1,0-2,0, ar 1)
+| run (RT ligado) | mediana | quadro | preparo (thread que submete) | GPU | volta | p90 | paradas > 1 s |
+|---|---|---|---|---|---|---|---|
+| base 151642 | 16,4 fps | 61 ms | 38 ms | 8,5 ms | 12,5 ms | 125 ms | 1 |
+| so hotfix 171611 | 14,9 fps | 67 ms | 44 ms | 10,5 ms | 15,3 ms | 365 ms | 0 |
+| C3 183249 | 16,0 fps | 63 ms | 42 ms | 5,2 ms | 12,9 ms | 139 ms | 0 |
+- LEITURA: os PRs de RT do fork cortaram o tempo de GPU por quadro quase pela metade (8,5 -> 5,2 ms; util da GPU 83%) e tiraram as paradas do
+  hotfix, mas o fps e' o da base porque o quadro e' da thread que submete (42 ms de 63). GPU parou de ser o limite; CPU e' o limite.
+- OBSERVACAO: a run 171611 (hotfix) comecou direto na cena do barco (save diferente): nao mostra o escritorio; nao serve de controle de imagem
+  para o escritorio (folha de contatos `runs\20261129-171611\screen\folha-30-250.png`).
+- Imagem pela gravacao (tools\recframe.py + folha de contatos): ordem da cena = 0-10 s boot, 10-20 s arte e menu, 30-60 s carro/familia,
+  70-130 s escritorio, 130-140 s banheiro/aerea da cidade (ceu branco), 145-160 s cais e ponte, 160-290 s barco. Salpicado "verde/rosa/ciano"
+  nos picos do escritorio e' TEXTURA legitima (tricô verde, armação rosa dos oculos: quadros 755 e 949), nao defeito - em escala 0,5 o
+  contador pega detalhe fino. Defeito real visto: FUNDO ATRAS DA LUCIA PISCA PARA PRETO (quadros 745-747, 93,1 s: o terco direito vai a
+  zero e volta), 20-36 vezes por 10 s de 70 a 130 s, sempre nas celulas da borda direita; a base 154040 tem 16-34 (mesmo defeito).
+
+## H14a - CORRIGIDA 20261129 19:20 (runs 20261129-185652 e 20261129-190151): A QUEBRA DA C5 E' O BUG CONHECIDO DA LINHA DA VRAM, NAO (SO') O PR #3068
+- C5 (nvidiafork4 = C3 + #3068 com VICTORY_ROOT_BIND_CACHE=1 + #3066) parou aos 104 s: "host GPU failure: a host command list did not close
+  (0x80070057)". Com ROOT_BIND_CACHE=0 a run 190151 passou do ponto (3.335 quadros, viva) - primeiro li como culpa do #3068.
+- Releitura do log antes da quebra: "a first host texture was admitted just over the room line (black face fix) so_far=3000" e logo o erro:
+  e' a sequencia das issues #3254, #3320 e #3323 do fork (card cheio -> aceite acima da linha -> comando que o D3D12 recusa). O #3068 fica
+  INCONCLUSIVO (sem prova nos dois sentidos) e desligado por enquanto (removido do ambiente das arvores nvidiafork4 e nvidiafork5,
+  tools\_root_bind_cache_off.py). A imagem da C5 nessa run saiu NEVOADA/lavada (folha 40-146): nao conta como medida de nada.
+- Risco aberto para qualquer run longa com a placa cheia (as nossas estao a 15,2 de 16 GB): e' a trava que o jogador vai achar jogando.
+
+## H14b - CONFIRMADA PARCIALMENTE 20261129 19:22 (run 20261129-191643): O ALIASING DE ALVOS E' A CAUSA DO FUNDO PISCAR
+- C3 com VICTORY_ALIAS_TARGETS=0 (deixei VICTORY_LAZY_TWINS=1): piscadas do escritorio 0-3 por 10 s (antes 20-36), mas a GPU passou a
+  esperar (42 ms de mediana, amostras de 759 a 1.963 ms) e deu 5,9 fps: aliasing desligado com gêmeos preguicosos ligados nao fecha.
+- Issue #1976 do fork (medida por outro usuario): com o aliasing ligado a imagem fica mais clara e lavada e reflexos ganham pontos verdes e
+  roxos; `VICTORY_ALIAS_TARGETS=0` tira os dois. E' o que o jogador relatou ("reflexo verde e rosa piscando", praia estourada). O hotfix
+  desligou o aliasing por padrao ("block artifacts"); eu religuei na C3 para recuperar fps - foi erro de prioridade: troca a imagem por ~1 fps.
+- Segue H14c (os dois desligados, padrao do hotfix) e H14d (os dois + conjunto de switches de CPU das issues #2842 e #3271).
+
+## ACHADOS NO FORK 20261129 19:20 (pedido do jogador: att com o fix que precisamos)
+- #1976: aliasing de alvos transitórios -> imagem lavada + pontos verdes/roxos (acima).
+- #2493 (nota do PR): desde v2026.11.29.01 interiores mostram BRILHOS VERDE-ACIDO E MAGENTA (aquario, luz de cozinha, chao) que 28.03 nao
+  tinha; ficam com AMBIENT_CHROMA_SCRUB=1 e com AMBIENT=0 (nao e' a estimativa de luz); suspeitos: VICTORY_QUAD_DIVERGENT, VICTORY_WAVE_WIDE,
+  VICTORY_LDS_LAST_RESORT (todos no KEYED: A/B sem recompilar, cada um reaquece a biblioteca). O PR tambem traz VICTORY_SMALL_WHEN_FULL
+  (nivel pequeno em vez de esperar com a placa cheia) - nao esta nas nossas arvores.
+- #2842 (i7-10700KF + 4090, limitado pela CPU) e #3271 (RTX 3070): switches opt-in de CPU que deram +40% num PC limitado pela CPU:
+  VICTORY_FILL_TITLE=1, VICTORY_GPU_DETILE=1, VICTORY_HEAP_HOOKS=1, VICTORY_SETTLE_UNLOCKED=1 (esperas da thread que submete 67 -> 11,5 ms/s),
+  VICTORY_WAIT_SPIN=500, VICTORY_READ_BACK_POOL=1, VICTORY_TABLE_SAME=1, VICTORY_ROOT_SAME=1, VICTORY_ROOT_TAILS=1, VICTORY_THIN_COALESCE=1.
+  Sem ganho no bench deles: THIN_THREADS, TITLE_AFFINITY, SUBMIT_CORE_ALONE, LAZY_COMPARE, CARD_BUFFERS_MIN_KB=2048, JOIN_PARTS=16.
+  Cuidado do #2842: VICTORY_PORT_CONSTANTS=1 da 3,4 fps e textura errada; build local com LTO ficou 6-9% mais lento. Todos existem no nosso exe
+  (grep conferido em C3 e C6); nenhum testado aqui ainda.
+- #3254, #3320, #3323: quebra 0x80070057 quando a placa enche (acima). #3271 propoe VICTORY_TEXTURE_FIRST_UPLOAD_CARD_HEADROOM_MB (nao nas
+  nossas arvores). PRs de CPU abertos: #3102 (tuning-v3, 56 commits), #3332, #2656. PRs de textura com a placa cheia: #2493, #2986, #3128.
+- Main do fork as 18:44: f72cec771 (so' workflows depois). Novo conjunto do autor (Adriwin06, 11 PRs): #3061-#3074; ja temos todos menos
+  #3072 (NVIDIA Reflex) na nvidiafork5 (C6, ramo local/nvidia-rt5 = 282f5f93c).
+
+## C: - 29/11 18:40 a 19:16 (pedido do jogador: "limpar C:, cache da NVIDIA pra D:, TUDO em D:")
+- Estado inicial: C: 499 GB, 26 GB livres. Não havia pagefile nem hibernacao em C: (ja em D:). Os culpados eram caches de shader (~99 GB):
+  `%LOCALAPPDATA%\D3DSCache` 63,7 GB e `%LOCALAPPDATA%\NVIDIA\DXCache` 35,8 GB - produzidos pelos aquecimentos e runs de hoje.
+- Feito: D3DSCache copiado para `D:\Caches\D3DSCache` (robocopy: 348 arquivos, 0 falha, segunda passada sem diferenca), a original trocada
+  por juncao, provado com um programa D3D real (5 arquivos escritos em D:, 0 em C:) e so' entao apagada. DXCache: a pasta nao renomeia (19
+  arquivos pequenos abertos pelo nvcontainer); os 22 arquivos grandes livres (33,25 GiB) foram para `D:\Caches\NVIDIA\DXCache-parked`.
+- Segunda passada (tools\move_to_d.ps1: copia, confere, juncao, apaga): pip 3,07 GB, npm-cache 1,18, vcpkg 2,84, .android\avd 18,27,
+  Android Sdk 32,2, Roaming\Cursor 14,4, Desktop\Savage Wind 19,95, Games\Hookshot 15,14, cyberhunt 10,91, C:\Games 2,69, C:\vcpkg 2,29 -
+  juncoes em `D:\Movido-de-C\...` (mesmo caminho de antes) e `D:\Caches\...` para caches. C: ficou com 230,8 GB livres.
+- Nao feito (precisa do jogador ou de administrador): `C:\Projetos` (57,9 GB) esta' em uso por um processo (a copia em
+  `D:\Movido-de-C\Projetos` e' um retrato de 19:06, NAO o original, que continua em C:); `C:\Games.old-on-C` (2,68 GB de cache de shader da
+  Steam, aberto pelo Steam: apagar depois de fechar o Steam); 1 arquivo de 0 byte em `C:\cyberhunt.old-on-C`; a juncao da pasta NVIDIA\DXCache
+  inteira (so' na inicializacao, com administrador); `C:\hiberfil.sys` 13,5 GB (`powercfg /h off`, administrador); `C:\Windows\Panther`
+  8,3 GB de logs de atualizacao (administrador); Chrome 10 GB (aberto); FortniteGame\Saved 4,7 GB; ProgramData\NVIDIA 5,5 GB.
+- Licao do roteiro (regra 25): a primeira passada copiou 117 GB e nao trocou nada - o resumo do robocopy foi lido da linha
+  "Arquivos: *.*" do cabecalho; corrigido para a ULTIMA linha com o rotulo e provado numa pasta de teste antes da segunda passada.
+
+## FERRAMENTAS NOVAS 29/11 (a tarde e a noite)
+- tools\recframe.py: metricas por quadro de uma gravacao da janela (branco, salpicado rosa/verde/ciano, cortes, piscadas por celula 6x4).
+- tools\contactsheet.py: folha de contatos (um quadro a cada N s) para saber o que cada momento mostra antes de ler contador (regra 27).
+- tools\one_warm.ps1: quanto tempo UM exe leva para fazer N pipelines do livro (prova de que o aquecimento vale para aquela copia).
+- tools\register_fork_tree.py (formato novo: `<nome> <sufixo> <origem> --com "..." "..." [--env ...] [--need ...]`): confere a sintaxe do
+  pipeline NOVO antes de gravar (29/11 17:49: uma aspa a mais no need deixou 5 erros e foi preciso voltar a copia).
+- tools\survey_c.ps1, tools\drives.ps1, tools\move_folder_to_d.ps1, tools\move_to_d.ps1: levantamento e mudanca de pastas de C: para D:.

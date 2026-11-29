@@ -223,9 +223,27 @@ Substitui a decisao de 26/11 no que diz respeito a BASE DE JOGO. As demais regra
   imagem de RT; nao e' mais a arvore que o jogador abre.
 - Regras que passam a valer para a base nova: (a) o exe de jogo do fork e' o RELEASE (o perfil diag do fork
   nao compilava; consertado em local/nvidia-rt) - FPS compara-se com release; capturas e contadores pedem o
-  diag; (b) PSOs sao pre-aquecidos OFFLINE antes de qualquer run de jogo: `tools\warm_fork.ps1 -Run <ultima
-  run> [-Again]` (cada pipeline leva 0,4 s no driver, cauda de 52 s; a primeira run do fork neste PC ficou a
-  0,2 fps por compilar 811 em jogo); (c) a referencia salva da melhor run esta' em `D:\VIctoryWorkspace\best\`.
+  diag; (b) PSOs sao pre-aquecidos OFFLINE antes de qualquer run de jogo, SO' A LISTA DA ABERTURA E PARA A
+  BIBLIOTECA, com o exe que o pipeline abre: `tools\warm_fork.ps1 -Run <run da arvore> -Again -Exe
+  <target>\diag\victory.exe -Cache <cache da arvore> -More 'VICTORY_WARM_SHARED=1'` (3.066 pipelines em 340 s;
+  o jogo abre com "host pipeline library loaded ... made=0 loaded=3086"). Medido em 29/11 (run 181145): o
+  AQUECIMENTO TOTAL (88.573 pipelines, 43 min) NAO serve a run - ela so' carrega rapido o que esta' em
+  `host-pipelines.bin`, e o cache do Direct3D e' por caminho do exe (a copia release escreve numa pasta, o jogo
+  le de outra) - e enche C: com dezenas de GB de cache de shader. Arvore nova com a mesma traducao: copiar livro,
+  biblioteca e shaders da arvore mae (`pipelines\{known-*,early-pipelines,host-pipelines,slow-pipelines,
+  static-samplers}.bin/.txt` + `shaders\`); com traducao nova, pre-compilar (`-WarmOnly`) e aquecer de novo;
+  (c) a referencia salva da melhor run esta' em `D:\VIctoryWorkspace\best\`.
+- TUDO EM D: (pedido explicito do jogador, 29/11). Nada nosso cresce em C:. `%LOCALAPPDATA%\D3DSCache` ja e'
+  juncao de `D:\Caches\D3DSCache`; pasta que precise sair de C: vai por `tools\move_to_d.ps1` (copia, confere,
+  juncao, so' entao apaga). Levantamento: `tools\survey_c.ps1` e `tools\drives.ps1`. Registro, reinicio e o que
+  pede administrador continuam sendo decisao do jogador (regra 9).
+- IMAGEM DO FORK (medido em 29/11, issues #1976 e H14b): `VICTORY_ALIAS_TARGETS=0` e `VICTORY_LAZY_TWINS=0` (os
+  padraes do hotfix). Aliasing ligado deixa a imagem lavada, poe pontos verdes e roxos em reflexos e faz o fundo
+  atras dos personagens piscar para preto; aliasing desligado com LAZY_TWINS ligado faz a GPU esperar e da 5,9 fps.
+  Nao religar aliasing para ganhar fps.
+- Perfil do launcher do fork (`scripts\play-foxhound.ps1`) pula dois passos do jogo (`VICTORY_LEAVE_OUT`: nevoa
+  de calor e defrag do heap de decalques). O jogador nao quer nada capado: teste com `VICTORY_LEAVE_OUT=` por
+  captura e numero antes de deixar ligado ou desligado.
 - Mudanca desta decisao exige novo pedido explicito do jogador.
 
 ## Decisao permanente: coolfox (26/11/2026, pedido explicito) — base de jogo substituida em 29/11; o resto vale
