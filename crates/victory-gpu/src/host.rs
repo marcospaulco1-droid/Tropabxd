@@ -8670,11 +8670,14 @@ impl Host {
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
         let mut stage = crate::timeline::span("submit: the submission lock");
-        let mut timing = (late && submission_timing()).then(|| SubmissionTiming::new(called, runs.len(), parts.len() + 1));
+        // (Not `timing`: the function of that name ([`timing`]) is called below in
+        // diagnostics builds, and a binding hid it.)
+        let mut submission_stamps =
+            (late && submission_timing()).then(|| SubmissionTiming::new(called, runs.len(), parts.len() + 1));
         let mut next = |name| {
             stage.next(name);
-            if let Some(timing) = &mut timing {
-                timing.next(name);
+            if let Some(stamps) = &mut submission_stamps {
+                stamps.next(name);
             }
         };
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
@@ -9169,8 +9172,8 @@ impl Host {
             if timing() {
                 // SAFETY: a plain query.
                 let frequency = unsafe { self.queue.GetTimestampFrequency() }.unwrap_or(1);
-                for (ms, op) in runs[i].slowest(frequency, usize::MAX) {
-                    crate::copystat::command_took(&op, ms);
+                for (ms, op) in &runs[i].slowest(frequency, usize::MAX) {
+                    crate::copystat::command_took(op, *ms);
                 }
             }
             // A submission of one list was never named here (`groups.len()
