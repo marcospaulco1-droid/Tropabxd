@@ -1,5 +1,53 @@
-# ONDE ESTAMOS — 29/11/2026, 12:20
+# ONDE ESTAMOS — 29/11/2026, 14:05
 
+## ATUALIZAÇÃO 14:05 — ONDE ESTAMOS AGORA (leia primeiro; o resto do documento é o histórico do dia)
+Base de jogo: fork `trustno1-coder/VIctory-NVIDIA`, ramo **`local/nvidia-rt` em `59ab68d80`** (3 commits nossos), exe
+RELEASE, RT ligado. Pipeline: `pipeline.ps1 -Tree nvidiafork -Mode play -NoBuild -MaxSeconds 300 -Switches "..."`.
+Diagnóstico: `-Tree nvidiaforkdiag` (capturas, tempos de GPU). GitHub: `marcospaulco1-droid/Tropabxd` (ramos
+`nvidia-rt`, `workspace-docs`).
+
+**Perfil de jogo recomendado agora** (medido em 4 runs): `VICTORY_BVH_BUILDER=1;VICTORY_ACTIVATE_RAYS=1;VICTORY_AMBIENT_RT=1.0,2.0`
+
+| Run | O que | Resultado |
+|---|---|---|
+| `125820` | jogo, aquecimento total (H13e) | mediana 14,7 fps (16,0 sem paradas); paradas > 1 s: 4 (22,1 s) → 2 (4,4 s) |
+| `130632` | diag, 151 capturas da cutscene (H13d) | **forma do piscar medida**: a luz INDIRETA some (fica só a direta dura) e volta subindo por ~7 capturas; **10 quedas em 153 transições**, no mesmo plano |
+| `131549` | diag, `AMBIENT_RT=0.7,1.5` (H13b) | quedas 10 → 2, mas sala 30% mais escura — descartada |
+| `133951` | diag, `AMBIENT_RT=1.0,2.0` (H13b2) | **quedas 10 → 2 (as duas são cortes de plano), brilho 88% do original, imagem natural** |
+| `134606` | jogo, `AMBIENT_RT=1.0,2.0` | 14,3 fps contra 14,7 (neutra); 0 paradas; custo: +13 ms de GPU (2 passos da estimativa) |
+| `132613` | jogo, orçamento de textura 3× (H13c) | **refutada**: 14,7 → 10,1 fps e carrega o mesmo; o limite é a chegada (streaming do título) |
+| `133603` | jogo, SEM ray tracing (H13f) | **28,5 fps (35 ms)** contra 14,7 (68 ms) com RT; preparo 26 ms — mesmo sem RT a CPU é o piso |
+
+**Causa do piscar, nomeada pelo fork** (`ambient.rs`, `fork-ray-tracing.md` "Known gaps"): com o builder rodando, as
+estruturas DINÂMICAS do RT se sobrepõem (o título lê o tamanho compactado 1–2 quadros depois de pedir, sem olhar se já
+chegou; a cópia do builder escreve por cima das vizinhas — "hundreds of copies landing on others right after loading
+and at cutscene changes"). Por isso pisca nas cutscenes (personagens animadas = estruturas refeitas a cada quadro).
+A faixa é remédio, não cura.
+
+**GPU por comando** (diag `130632`, ranking — a soma é inflada pelas marcas de tempo): 32–42 ms por quadro na
+cutscene, 65–109 ms no barco. Maiores: `CS_ScreenProbes_TraceRays_RayBinning` (luz indireta) e
+`CS_RaytraceVBuffer_RayBinning` (visibilidade) — o RT por SOFTWARE do título, traduzido de wave64 para wave32.
+`nvidia-smi` mostra a GPU "ocupada" 78–89% do tempo no mundo (sempre há um kernel rodando; não quer dizer saturada).
+
+**Distância real até 60 fps (16,6 ms)**: hoje o quadro é 68 ms com RT, 35 ms sem. CPU: preparo 39 → ~10 ms
+(thread que submete; na cutscene o passe de textura é 50–75% dele, e 55% dos slots olhados são reconfirmações de
+texturas já enviadas e iguais). GPU: os passes de RT + 13 ms da faixa.
+
+**Defeito para reportar ao fork**: sem RT o exe saiu sozinho aos 112 s no mundo (quadro 3502): "host GPU failure: a
+host command list did not close (0x80070057)". Em 10+ runs com RT nunca aconteceu.
+
+**Caminho a seguir (ordem)**
+1. **Causa raiz do piscar**: uma diag com `VICTORY_BVH_TRACE=1` e capturas densas para contar as cópias que caem
+   sobre outras na cutscene; depois a porta da forma "pareada" da CoolFox (tradutor; conflita em 18 pontos; com calma).
+2. **CPU (o piso dos 60 fps)**: lista "What is next" do fork, item 1 — dividir o preparo em duas threads em fila e
+   pedir a próxima submissão enquanto esta é enviada; "duas submissões em voo". Antes: perfilador da thread que
+   submete para achar as funções mais caras do passe de textura.
+3. **GPU**: perfil dos dois programas de RT maiores na tradução wave64→wave32.
+4. **Ruído salpicado** (print do jogador, borda do barco): H13g em curso (capturas densas do barco).
+5. Experimento barato que depende do jogador: `-ReserveThreads 0` (dar as 12 threads ao jogo em vez de 10) numa run
+   de medição com o PC parado — nunca aplicado sem autorização (regra dos 2 threads reservados).
+
+---
 ## ATUALIZAÇÃO 12:20 — a cena do mar está consertada; mediana com RT foi de 5,9 para 16,3 fps
 O porte da **sala das arenas do RT** (CoolFox → fork, commit `813ed994a`) rodou em jogo (run `20261129-120737`,
 release, RT ligado, 300 s): **mediana 16,3 fps (61 ms)**, cutscene 22–30 fps, **cena do barco/mar 13–19 fps com GPU de
