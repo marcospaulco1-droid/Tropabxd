@@ -1,6 +1,12 @@
-# Aquece os pipelines que o titulo criou nas runs do fork (VICTORY_PIPELINE_BOOK) sem abrir o jogo.
-# Ambiente = o efetivo da run indicada (launch.json), para os pipelines sairem iguais aos do jogo.
-param([string]$Run = '20261129-102718', [int]$Jobs = 6, [switch]$Again, [switch]$All)
+# Aquece os pipelines que o título criou nas runs do fork (VICTORY_PIPELINE_BOOK) sem abrir o jogo.
+# Ambiente = o efetivo da run indicada (launch.json), para os pipelines saírem iguais aos do jogo.
+# -Exe e -Cache: outra build e outro cache (ex.: a candidata nvidiafork2: target-nvidia-fork2 e cache-nvidia-fork2).
+# Para um cache novo, copiar antes o livro do cache antigo (known-shaders.bin, known-pipelines.bin,
+# early-pipelines.txt, slow-pipelines.txt, warm-bad.txt, static-samplers.txt) - e NÃO warm-done.txt nem
+# host-pipelines.bin, que são do tradutor antigo: o livro guarda o código do título e vale para qualquer tradutor.
+param([string]$Run = '20261129-102718', [int]$Jobs = 6, [switch]$Again, [switch]$All,
+      [string]$Exe = 'D:\VIctoryWorkspace\target-nvidia-fork\release\victory.exe',
+      [string]$Cache = 'D:\victory-data\cache-nvidia-fork')
 $ErrorActionPreference = 'Stop'
 $ws = 'D:\VIctoryWorkspace'
 $j = Get-Content (Join-Path $ws "runs\$Run\launch.json") -Raw | ConvertFrom-Json
@@ -8,12 +14,12 @@ foreach ($p in $j.environment.PSObject.Properties) {
   if ($null -ne $p.Value -and "$($p.Value)" -ne '') { Set-Item "env:$($p.Name)" "$($p.Value)" }
   else { Remove-Item "env:$($p.Name)" -ErrorAction SilentlyContinue }
 }
-$env:VICTORY_CACHE_DIR = 'D:\victory-data\cache-nvidia-fork'
+$env:VICTORY_CACHE_DIR = $Cache
 Remove-Item Env:TERM -ErrorAction SilentlyContinue
 $env:NO_COLOR = '1'
-$exe = Join-Path $ws 'target-nvidia-fork\release\victory.exe'
+$exe = $Exe
 $t0 = Get-Date
-# -All: todos os pipelines que o ti'tulo ja' criou (o livro), na~o so' os usados em runs - "carregar antes, na~o durante".
+# -All: todos os pipelines que o título já criou (o livro), não só os usados em runs - "carregar antes, não durante".
 if ($All) { & $exe warm --jobs $Jobs }
 elseif ($Again) { & $exe warm --used --again --jobs $Jobs } else { & $exe warm --used --jobs $Jobs }
 "exit=$LASTEXITCODE em $([int]((Get-Date) - $t0).TotalSeconds) s"
