@@ -771,6 +771,11 @@ pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
 /// the pool holds had a free range for them, since the start.
 pub(crate) static HEAP_TEXTURES_FREE_RANGE: AtomicU64 = AtomicU64::new(0);
 
+/// Host copies the pass asked for with the card without room for a block and
+/// that no block the pool holds had a free range for (declined, the slot
+/// waits), since the start.
+pub(crate) static HEAP_TEXTURES_DECLINED: AtomicU64 = AtomicU64::new(0);
+
 /// Whether a pass over the textures picked by index on a full card holds
 /// back the slots that need a new host copy (`VICTORY_FULL_CARD_PASS=0`:
 /// no, as before: they stay due, each pass looks at the same ones again
@@ -2526,6 +2531,25 @@ impl State {
         crate::resource::card_accounting(room, due, never, gone);
     }
 
+    /// Makes the host copy of the placed texture title slot `index` views,
+    /// now and before anything is recorded for the slot: whether it is made.
+    /// Asked by [`Self::heap_textures`] when the card has no room for a block
+    /// of texture memory (`crate::resource::OnlyFree` is set then): the copy
+    /// is cut from a block the pool holds, and one that no block has a free
+    /// range for is declined (`crate::resource::declined_for_room`, asked
+    /// there), not refused for good. Made here, nothing asked of the slot
+    /// after it records a command into a texture that is not there.
+    fn prime_host_texture(heap: &crate::descriptor::Heap, index: u32) -> bool {
+        heap.handle(index)
+            .and_then(crate::descriptor::view)
+            .as_ref()
+            .and_then(crate::descriptor::host::placed_texture)
+            .is_some_and(|view| match view {
+                View::Shader(texture, _) => crate::resource::host_resource(texture as crate::object::This).is_some(),
+                _ => false,
+            })
+    }
+
     /// The texture side of [`State::heap_buffers`]: textures the title fills
     /// itself (streamed pages, layout-library copies) whose views sit in the
     /// view heap are created (placed textures have no host texture until
@@ -2703,6 +2727,9 @@ impl State {
         // of its own is declined, and waits as before. A bake samples its
         // inputs at once and goes on as it did.
         let only_free = sync.is_none().then(crate::resource::OnlyFree::new);
+        if let Some(ask) = &only_free {
+            ask.set(!room);
+        }
         let began = std::time::Instant::now();
         if sync.is_none() {
             BAKE_SERVED.store(0, Ordering::Relaxed);
@@ -2852,13 +2879,27 @@ impl State {
                     && heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle));
                 // And without room for a block of its own, a texture that a block
                 // the pool holds has a free range for is made all the same: that
-                // takes no memory that was not taken (the cut itself decides; one
-                // that does not fit after all is declined below and waits). The
-                // host's copy may lie a little past the title's bytes (alignment).
-                let in_a_free_range = !has_its_texture
+                // takes no memory that was not taken. Its host copy is made here,
+                // before anything is recorded for the slot (`Self::prime_host_texture`):
+                // one that does not fit after all is declined there and waits as the
+                // others do. (The host's copy may lie a little past the title's bytes.)
+                let cut_free = !has_its_texture
                     && only_free.is_some()
-                    && crate::pool::free_fits(size.saturating_add(64 << 10));
-                if !has_its_texture && !in_a_free_range {
+                    && crate::pool::free_fits(size.saturating_add(64 << 10))
+                    && Self::prime_host_texture(heap, index);
+                let declined = crate::resource::declined_for_room();
+                if declined {
+                    let n = HEAP_TEXTURES_DECLINED.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n == 1 || n.is_multiple_of(1000) {
+                        tracing::info!(
+                            so_far = n,
+                            slot = index,
+                            bytes = size,
+                            "no block the pool holds has a free range for a texture, and the card has no room for another: it waits"
+                        );
+                    }
+                }
+                if !has_its_texture && !cut_free {
                     refused += 1;
                     if full_card_pass() {
                         // Held back for the frames of about four seconds
@@ -3119,6 +3160,9 @@ impl State {
             if room && since_asked >= 32 << 20 {
                 since_asked = 0;
                 room = crate::resource::room(crate::host::host().and_then(|h| h.video_memory()));
+                if let Some(ask) = &only_free {
+                    ask.set(!room);
+                }
             }
             HEAP_TEXTURE_BYTES.fetch_add(bytes, Ordering::Relaxed);
             HEAP_TEXTURES.fetch_add(1, Ordering::Relaxed);
