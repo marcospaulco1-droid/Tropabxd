@@ -1,22 +1,36 @@
-# ONDE ESTAMOS — 29/11/2026, 14:35
+# ONDE ESTAMOS — 29/11/2026, 15:30
 
-## ATUALIZAÇÃO 14:35 — salpicado da água e repositórios
-- **Ruído salpicado da sua print (H13g)**: forma medida — pontinhos rosa, verdes e brancos de 2–4 pixels, **só na água
-  vista em ângulo rasante** (onde bate o reflexo do sol); barco, céu e mangue limpos. Ferramenta: `tools\speckle.py`
-  (na run `135146`: 8.183 verdes + 707 rosas na cena do barco). **Não é** a luz da água em blocos (`VICTORY_WATER_LIGHT=0`
-  piora: H13h), **não é** a estimativa do reflexo (`VICTORY_AMBIENT_SPECULAR=0`: H13i). Nasce no caminho de reflexo do
-  próprio título (`sr_denoising:CS_TemporalResolve2_Water`, `sr_tracing:CS_RayPrePass_Water_SSR`, famílias
-  `TL_PS_*_GLINTS_*`). Próximo passo: achar o alvo onde nasce com `-DumpTargets` em 2 quadros mirados pela legenda (a
-  primeira tentativa, `141951`, despejou 1.477 alvos de 5 quadros que já eram gameplay).
-- **Sem RT o fork não é jogável hoje**: a run `141551` (diag) caiu aos 103 s com o mesmo erro da `133603`
-  (`0x80070057`, "host command list did not close") — 2 de 2 — e a imagem fica com blocos verdes/vermelhos de lixo
-  das sondas. Para reportar ao fork (rascunho em `docs\HIPOTESES.md`, H13j) — **só posto com sua autorização**.
-- **Repositórios conferidos** (14:28): fork trustno1 só com 1 commit de moderação; **FoxHound lançou v0.8 e v0.8.1
-  hoje** — mas com o **RT do título desligado** e a mesma conclusão que a nossa: "one thread of the layer is the limit;
-  60 fps needs the same thread at half of what it costs today". A maioria das correções deles já está na nossa base;
-  falta `VICTORY_BURY_ASIDE` (soltar objetos em thread própria; corta engasgos no começo de cena) — candidato a porte.
-- **CPU por quadro**: o processo gasta ~1,1 s de CPU por quadro somando todas as threads (diag); a parte serial
-  (thread que submete) é 39–50 ms. 55% dos slots de textura olhados são reconfirmações de texturas já enviadas.
+## ATUALIZAÇÃO 15:30 — BASE ATUAL: fork + PR #2764 + faixa (leia primeiro)
+**O que mudou e por quê (tudo medido neste PC, RT sempre ligado):**
+1. **Verde/vermelho em reflexos — CONSERTADO.** Causa (rastreador do fork, issue #2661, na nossa base exata): o programa
+   `CS_RayMiss` dos reflexos é deixado de fora e a saída dele fica com **bytes do quadro anterior**; só aparece onde há
+   reflexo (vidro, lataria, água com sol). **PR #2764 do fork** (limpa a saída com zero) entrou por cherry-pick limpo:
+   commit **`479c69f3e`** (etiqueta `base-pre-2764` = volta). Validação (run `150737`): pontos rosas **707 → 31**,
+   verdes 8.183 → 2.086 (só vegetação); linha de prova no log. Você confirmou: "melhorou as faixas coloridas".
+2. **Luz que pisca — remédio aplicado como padrão.** `VICTORY_AMBIENT_RT=1.0,2.0` (faixa da luz indireta) entra agora
+   no ambiente padrão das árvores `nvidiafork` e `nvidiaforkdiag` do `pipeline.ps1` (regra 26 cumprida; cópia em
+   `pipeline.ps1.bak-20261129-150819`). Medido: quedas de luz na cutscene do escritório **10 → 2**; fps neutro
+   (14,3 contra 14,7); 0 paradas. Para desligar numa run: `-Switches "...;VICTORY_AMBIENT_RT=0"` (a faixa só age com o
+   builder ligado). Sua observação "luz faltando em algumas cenas" fica como item aberto: comparar os mesmos planos.
+3. **Correções minhas:** a "queda sem RT" das runs 133603/141551 era do `VICTORY_ACTIVATE_RAYS=0` do meu teste (tira o
+   passe que ativa as sondas); só o builder desligado é estável (run `144735`, 266 s). O tempo de textura por quadro é
+   pequeno (1,1–1,6 ms de mediana); a textura demora com RT porque **o título faz streaming por quadro** (com metade
+   dos fps, carrega na metade da velocidade): sem builder a fila esvazia em ~70 s, com RT em ~95–100 s.
+4. **Memória (run `143556`):** processo 37 GB, **29 GB de commit sobrando**, RAM livre mínima 9,4 GB de 64; VRAM
+   dedicada 14,4 de 15,2 GB + 11 GB de memória compartilhada (desenho do fork). Estável: 0 s de GPU presa em todas.
+5. **Switches opt-in do fork: NÃO usar.** Pacote A (10 switches de economia): 14,3 → 7,4 fps. Pacote B1
+   (`PLACED_READS` + `SEND_FREE_FIRST`): 14,3 → 11,3 fps com 4 paradas. O perfil padrão é o melhor.
+6. **Repositórios (14:28–15:20):** fork trustno1 +1 commit de moderação; FoxHound v0.8/v0.8.1 com **RT desligado** e a
+   mesma conclusão nossa ("one thread of the layer is the limit"); FoxHound PR #40 (RT nos núcleos de RT) é rascunho.
+   Ferramenta nova: `tools\ghsearch.py` (busca issues/PRs dos forks) e `tools\ghfetch.py` (baixa issue/PR).
+
+**Onde estamos falhando / o que falta (resumo honesto para os 60 fps com RT e gráficos no máximo):**
+- **CPU:** uma thread (a que submete) gasta 39–50 ms por quadro — é o limite. Precisa de ~10 ms. Caminho: preparo em
+  duas threads / duas submissões em voo (item 1 da lista "What is next" do fork, não feito lá também).
+- **GPU:** os passes de RT por software do título (ScreenProbes_TraceRays, RaytraceVBuffer) custam 32–109 ms por
+  quadro (soma dos comandos na diag); +13 ms da faixa. Caminho: RT nos núcleos de hardware (PR #40, rascunho).
+- **Imagem:** causa raiz do piscar = estruturas dinâmicas do RT que se sobrepõem (aberto no fork); faixa é remédio.
+- **Textura na cutscene:** consequência do fps (streaming por quadro). Sobe quando o fps subir.
 
 ## ONDE ESTAMOS AGORA (resumo de 14:05)
 Base de jogo: fork `trustno1-coder/VIctory-NVIDIA`, ramo **`local/nvidia-rt` em `59ab68d80`** (3 commits nossos), exe
