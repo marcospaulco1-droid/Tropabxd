@@ -736,6 +736,60 @@ pub(crate) fn arena_bytes() -> (u64, u64, u64) {
     (ARENA_CARD_BYTES.load(Ordering::Relaxed), ARENA_SPILLED_BYTES.load(Ordering::Relaxed), arena_card_most())
 }
 
+/// The bytes of the card's memory the texture queue leaves free for arenas
+/// of title memory by address that are not made yet: what they may come
+/// to, less what they hold on the card now ([`ARENA_CARD_BYTES`]).
+///
+/// An arena is where the title's ray-tracing structures live once its
+/// builder has written them, and what its trace dispatches read with
+/// every step of every ray ([`by_address`]). Here an arena went to the
+/// card only while what was in use with it stayed under the texture
+/// queue's line ([`crate::resource::card_copy_fits`]): the queue filled
+/// the line while the world loaded, and the arenas asked for afterwards
+/// were spilled into the PC's memory, where each node a ray reads
+/// crosses the bus. (Hand port of CoolFox's cc169377b and 424bae66d,
+/// measured there on an RTX 5070 Ti: 26 arenas, 60.7 pages turned down
+/// and 614 without a copy every frame, the card at 15,878 MB of a
+/// 14,732 MB budget, the title's trace dispatches taking 0.5-2 s of the
+/// card in some frames; with room for the arenas 28 ms of the card a
+/// frame against 76.)
+///
+/// An eighth of the budget (`VICTORY_MEMORY_ARENA_ROOM_MB` says another
+/// number; 0: none), at most [`arena_card_most`], and only while the
+/// builder may run ([`crate::pipeline::builder_allowed`]): without it
+/// there is one arena of a few pages. The prologue came to 1.2-1.5 GB of
+/// arenas, 22-26 of 64 MiB; the room is part of what the texture queue
+/// goes without, so it is no wider than the arenas have been seen to
+/// need. An arena on the card takes its room out of what is kept (the
+/// card's `used` has it in place of this), and one that goes gives it
+/// back to the ones not made yet. One spilled takes none of it: its bytes
+/// are not on the card.
+pub(crate) fn arena_room_kept() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let most = *MOST.get_or_init(|| {
+        let budget = host().and_then(|h| h.video_memory()).map_or(0, |[budget, ..]| budget);
+        let asked = std::env::var("VICTORY_MEMORY_ARENA_ROOM_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        arena_room_asked(budget, asked, arena_card_most())
+    });
+    if most == 0 || !cards() || !crate::pipeline::builder_allowed() {
+        return 0;
+    }
+    arena_room(most, ARENA_CARD_BYTES.load(Ordering::Relaxed))
+}
+
+/// [`arena_room_kept`]'s `most` for a card's `budget` and the MiB
+/// `VICTORY_MEMORY_ARENA_ROOM_MB` gives (`asked`): those, else an eighth of
+/// the budget, and at most what may lie on the card at all (`card_most`).
+fn arena_room_asked(budget: u64, asked: Option<u64>, card_most: u64) -> u64 {
+    asked.map_or(budget / 8, |mb| mb << 20).min(card_most)
+}
+
+/// What [`arena_room_kept`] keeps for `most` bytes of arenas, `held` of
+/// them on the card now: the whole of `most` less `held`.
+fn arena_room(most: u64, held: u64) -> u64 {
+    most.saturating_sub(held)
+}
+
 /// Adds `len` to `counter` if the sum stays within `most`; otherwise leaves it as it was.
 fn take_under(counter: &AtomicU64, len: u64, most: u64) -> bool {
     if counter.fetch_add(len, Ordering::Relaxed) + len > most {
@@ -8178,6 +8232,32 @@ fn longest_tail(windows: impl Iterator<Item = (u64, u64)>, address: u64, end: u6
         .min()
 }
 
+#[cfg(all(test, windows))]
+mod arena_room_tests {
+    use super::*;
+
+    /// An eighth of the budget unless asked, and never more than may lie on the card.
+    #[test]
+    fn arena_room_asked_is_an_eighth_of_the_budget_capped_by_the_card() {
+        const MIB: u64 = 1 << 20;
+        // A card of 16 GiB (the RTX 5070 Ti): an eighth of its budget.
+        assert_eq!(arena_room_asked(16_384 * MIB, None, 4096 * MIB), 2048 * MIB);
+        // Asked for more than the card may hold: the most.
+        assert_eq!(arena_room_asked(16_384 * MIB, Some(8192), 4096 * MIB), 4096 * MIB);
+        // A card of 64 GiB: an eighth would be 8 GiB; the most is 4.
+        assert_eq!(arena_room_asked(65_536 * MIB, None, 4096 * MIB), 4096 * MIB);
+        assert_eq!(arena_room_asked(16_384 * MIB, Some(0), 4096 * MIB), 0);
+    }
+
+    /// The room kept is what the arenas not made yet take: the most less those on the card.
+    #[test]
+    fn arena_room_is_what_the_arenas_not_made_yet_take() {
+        assert_eq!(arena_room(2048, 0), 2048);
+        assert_eq!(arena_room(2048, 1536), 512);
+        assert_eq!(arena_room(2048, 4096), 0);
+    }
+}
+
 /// Whether `[address, address + len)` lies in one title buffer.
 pub(crate) fn in_buffer(address: u64, len: u64) -> Option<(u64, u64)> {
     let end = address.checked_add(len)?;
@@ -8208,8 +8288,10 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         return None;
     }
     // At most `arena_card_most` on the card's own memory, and while the card has room for it
-    // ([`crate::resource::card_copy_fits`]); past that the side shaders see is in the PC's memory.
-    let room = host.video_memory().is_none_or(|[budget, used, ..]| crate::resource::card_copy_fits(budget, used, len));
+    // ([`crate::resource::arena_fits`]: what is in use, with it, stays 256 MB short of the
+    // budget, above the texture queue's line, which keeps room for these in
+    // [`arena_room_kept`]); past that the side shaders see is in the PC's memory.
+    let room = host.video_memory().is_none_or(|[budget, used, ..]| crate::resource::arena_fits(budget, used, len));
     let (staging, data) = CardCpu::allocate(len)?;
     let on_card = if room && take_under(&ARENA_CARD_BYTES, len, arena_card_most()) {
         let made = host.uav_buffer(len);

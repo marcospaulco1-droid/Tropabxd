@@ -2074,6 +2074,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
             let line = room_line(budget).saturating_sub(face_headroom_bytes());
             let credited = used.saturating_sub(crate::pool::texture_room())
                 + crate::shadow::card_room_kept()
+                + crate::shadow::arena_room_kept()
                 + targets_room_kept(memory)
                 < line;
             // The card's memory in use as the system counts it, with what
@@ -2110,6 +2111,17 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// `VICTORY_ROOM_REAL` says there is no room ([`room`]).
 #[cfg(any(windows, test))]
 const REAL_MARGIN: u64 = 256 << 20;
+
+/// Whether an arena of title memory by address of `len` bytes has room on
+/// the card ([`crate::shadow::by_address`]): what is in use, with the arena,
+/// stays [`REAL_MARGIN`] short of the budget. It asked for the texture
+/// queue's line before ([`card_copy_fits`]) and the queue filled the line
+/// first; the queue now keeps room for the arenas not made yet
+/// ([`crate::shadow::arena_room_kept`]). (CoolFox's 424bae66d.)
+#[cfg(any(windows, test))]
+pub(crate) fn arena_fits(budget: u64, used: u64, len: u64) -> bool {
+    used.saturating_add(len).saturating_add(REAL_MARGIN) <= budget
+}
 
 /// Since the start: askings of [`room`] that found room by the free space in
 /// texture blocks alone, with the card's memory in use at its budget.
@@ -2165,7 +2177,10 @@ pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> b
     // a new block is asked for (pool.rs `texture_room`).
     let free_blocks = crate::pool::texture_room();
     let counted = memory.map_or(0, |[_, used, ..]| {
-        used.saturating_sub(free_blocks) + crate::shadow::card_room_kept() + targets_room_kept(memory)
+        used.saturating_sub(free_blocks)
+            + crate::shadow::card_room_kept()
+            + crate::shadow::arena_room_kept()
+            + targets_room_kept(memory)
     });
     let why = first_upload_decision(
         memory,
@@ -2287,7 +2302,10 @@ pub(crate) fn first_upload_headroom(memory: Option<[u64; 4]>, reserve: u64) -> u
     let filled = KINDS[1].load(std::sync::atomic::Ordering::Relaxed) + crate::tiles::given_total();
     let free_blocks = crate::pool::texture_room();
     let counted = memory.map_or(0, |[_, used, ..]| {
-        used.saturating_sub(free_blocks) + crate::shadow::card_room_kept() + targets_room_kept(memory)
+        used.saturating_sub(free_blocks)
+            + crate::shadow::card_room_kept()
+            + crate::shadow::arena_room_kept()
+            + targets_room_kept(memory)
     });
     first_upload_headroom_from(memory, reserve, first_upload_allowance_mb(), filled, counted, free_blocks)
 }
@@ -2959,6 +2977,7 @@ pub(crate) fn let_go_idle() {
         Some([budget, used, ..]) if keep => {
             let used = used.saturating_sub(crate::pool::texture_room())
                 + crate::shadow::card_room_kept()
+                + crate::shadow::arena_room_kept()
                 + targets_room_kept(memory);
             let line = room_line(budget).saturating_sub(face_headroom_bytes());
             crate::host::vram_keep_below(budget, used, line)
@@ -6654,6 +6673,18 @@ float4 lit() : SV_Target { return 1.0; }
 
     /// The texture queue's line: the budget less 768 MiB or 5 %, never under
     /// 90 % of it.
+    #[test]
+    /// An arena has room while what is in use, with it, leaves the margin
+    /// under the budget: an arena more than that has none.
+    #[test]
+    fn no_room_for_an_arena_within_the_margin_of_the_card_s_budget() {
+        const MIB: u64 = 1 << 20;
+        let (budget, arena) = (16_384 * MIB, 64 * MIB);
+        assert!(arena_fits(budget, budget - REAL_MARGIN - arena, arena));
+        assert!(!arena_fits(budget, budget - REAL_MARGIN - arena + 1, arena));
+        assert!(!arena_fits(budget, budget, arena));
+    }
+
     #[test]
     fn room_line_follows_the_budget() {
         const MIB: u64 = 1 << 20;
