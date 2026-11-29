@@ -1071,6 +1071,15 @@ impl victory_loader::ImportResolver for BuilderWatch<'_> {
             && let victory_pe::ImportSymbol::Name { name, .. } = symbol
             && let Some(wrapper) = victory_hle::dxr::hook(name, address)
         {
+            // Said once per method: whether the wrapper took the builder's method's place
+            // is otherwise not to be read from any log (CoolFox's 7b79b5c21; its run
+            // 20261128-225827 had the hook around the wrong resolver and measured nothing).
+            println!(
+                "builder hook   {} -> wrapper {:#x} (real {:#x})",
+                name.split('@').next().unwrap_or(name),
+                wrapper,
+                address
+            );
             return Resolution::Found {
                 address: wrapper,
                 provenance: Provenance::Title,
