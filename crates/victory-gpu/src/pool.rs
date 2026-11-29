@@ -177,17 +177,44 @@ pub(crate) struct Piece {
     len: u64,
 }
 
+/// The most a piece of each size class of blocks is ([`class_of`], [`Block::takes`]).
+const CLASS_MOST: [u64; 4] = [64 << 10, 1 << 20, 4 << 20, BLOCK];
+
+/// The size class of a piece of `len` bytes: that of the least of
+/// [`CLASS_MOST`] that holds it.
+fn class_of(len: u64) -> usize {
+    CLASS_MOST.iter().position(|&most| len <= most).unwrap_or(CLASS_MOST.len() - 1)
+}
+
 struct Block<B> {
     memory: B,
     free: Ranges,
     /// The end of the highest piece ever taken: above it the memory is as
     /// it was made (zeros).
     used_to: u64,
+    /// The size class of the pieces cut from it ([`class_of`]); `usize::MAX`
+    /// while nothing was.
+    class: usize,
     /// The newest submission begun when it was made ([`Ripe`]).
     made: u64,
     /// When that was (ms).
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     since: u64,
+}
+
+impl<B> Block<B> {
+    /// Whether a piece of size class `class` is cut from this block: the
+    /// block's own class, or any while nothing lies in it.
+    ///
+    /// A block holds pieces of one size class, so that it goes back to the
+    /// card whole when they go. With pieces of every size in every block,
+    /// each kept some small piece once the large ones went, and none was
+    /// whole to let go: run 20261129-083039 ended with 7,552 MB in blocks
+    /// and 4,743 MB of textures in them, 2,809 MB in ranges no block could
+    /// leave with.
+    fn takes(&self, class: usize) -> bool {
+        self.class == class || self.free.whole(BLOCK)
+    }
 }
 
 struct Pool<B> {
@@ -228,14 +255,19 @@ impl<B: Clone> Pool<B> {
             return None;
         }
         self.rested(now);
+        let class = class_of(len);
         let mut found = None;
         for (i, block) in self.blocks.iter_mut().enumerate() {
             if let Some(block) = block
                 && ripe.is(block)
-                && let Some(start) = block.free.take(len, align)
+                && block.takes(class)
             {
-                found = Some((i, start));
-                break;
+                // (A block with nothing in it takes the class of what is cut from it first.)
+                block.class = class;
+                if let Some(start) = block.free.take(len, align) {
+                    found = Some((i, start));
+                    break;
+                }
             }
         }
         if found.is_none() && ripe.ahead > 0 {
@@ -243,7 +275,14 @@ impl<B: Clone> Pool<B> {
             let mut unripe: Vec<(u64, usize)> =
                 self.blocks.iter().enumerate().filter_map(|(i, b)| Some((b.as_ref()?.made, i))).collect();
             unripe.sort_unstable();
-            found = unripe.into_iter().find_map(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
+            found = unripe.into_iter().find_map(|(_, i)| {
+                let block = self.blocks[i].as_mut()?;
+                if !block.takes(class) {
+                    return None;
+                }
+                block.class = class;
+                Some((i, block.free.take(len, align)?))
+            });
         }
         // A failed 64 MiB block must not trigger another driver call for each
         // small texture. Existing free ranges remain usable during backoff.
@@ -252,7 +291,9 @@ impl<B: Clone> Pool<B> {
             None => {
                 let memory = self.grow(now, &mut make)?;
                 let i = self.add(memory, ripe.started);
-                (i, self.blocks[i].as_mut()?.free.take(len, align)?)
+                let block = self.blocks[i].as_mut()?;
+                block.class = class;
+                (i, block.free.take(len, align)?)
             }
         };
         if ripe.ahead > 0 {
@@ -294,7 +335,7 @@ impl<B: Clone> Pool<B> {
                 self.blocks.len() - 1
             }
         };
-        self.blocks[i] = Some(Block { memory, free: Ranges::new(BLOCK), used_to: 0, made, since: crate::host::now_ms() });
+        self.blocks[i] = Some(Block { memory, free: Ranges::new(BLOCK), used_to: 0, made, since: crate::host::now_ms(), class: usize::MAX });
         i
     }
 
@@ -623,6 +664,41 @@ mod tests {
         assert_eq!(spares(Some([100, 85, 0, 0]), true), SPARE);
         assert_eq!(spares(Some([100, 10, 0, 0]), false), SPARE);
         assert_eq!(spares(None, true), SPARE);
+    }
+
+    /// A block holds pieces of one size class: when they go, the block is
+    /// whole, and the card can have it back. A small piece in a large one's
+    /// block kept that block for good (run 20261129-083039: 2,809 MB in
+    /// blocks no texture held whole, and no block could leave with).
+    #[test]
+    fn a_block_holds_pieces_of_one_size_class() {
+        assert_eq!(
+            [class_of(1), class_of(64 << 10), class_of((64 << 10) + 1), class_of(1 << 20), class_of((1 << 20) + 1), class_of(4 << 20), class_of(BLOCK)],
+            [0, 0, 1, 1, 2, 2, 3]
+        );
+        const M: u64 = 1024 * 1024;
+        const K: u64 = 1024;
+        let mut pool: Pool<u32> = Pool::new(SPARE);
+        let mut large = Vec::new();
+        for _ in 0..16 {
+            let (piece, _, _) = pool.take(2 * M, 64 * K, 0, || Some(1)).unwrap();
+            large.push(piece);
+            let (small, _, _) = pool.take(16 * K, 64 * K, 0, || Some(1)).unwrap();
+            assert_ne!(small.block, piece.block, "a small piece lies in a block of its own class");
+        }
+        assert_eq!(pool.blocks(), 2);
+        for piece in &large {
+            pool.give(*piece, 0);
+        }
+        // The large ones gone: their block is whole, a spare one still.
+        pool.rested(REST);
+        assert_eq!(pool.blocks(), 2);
+        assert!(pool.blocks[0].as_ref().is_some_and(|b| b.free.whole(BLOCK)));
+        // With no spare kept, the card has it; the small ones' block stays.
+        pool.reclaim(REST, 0, true);
+        assert_eq!(pool.blocks(), 1);
+        assert!(pool.blocks[0].is_none());
+        assert!(pool.blocks[1].as_ref().is_some_and(|b| !b.free.whole(BLOCK)));
     }
 
     #[test]
