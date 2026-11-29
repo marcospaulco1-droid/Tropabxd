@@ -67,3 +67,24 @@ Estado do objetivo: **na~o alcançado**. Hoje: 23–28 fps com RT na cutscene, e
 DECISO~ES QUE SA'O DO JOGADOR (na~o apliquei nada): (a) aumentar o arquivo de paginação (ex.: 32-48 GB em C:, ou
 gerenciado pelo sistema em todas as unidades) - custo: espac,o em disco; (b) rodar o aquecimento TOTAL de pipelines
 (88.571; ~1 hora de CPU, com o jogo fechado) para nunca compilar em jogo.
+
+
+## ATUALIZAÇÃO 12:40 — depois do reboot
+- **Paginação em D: valendo**: `D:\pagefile.sys` 32 GB (ma'x. 48), nada em C:. Limite de commit 77 -> **95 GB**; commit livre
+  6,3 -> **77 GB**. (Sem pa'gina em C:, o Windows na~o grava dump de kernel - na~o precisamos.)
+- **Aquecimento TOTAL de pipelines em curso** desde 12:26 (`tools\warm_fork.ps1 -All -Jobs 8`, log
+  `runs\state\warm-fork-all.log`): 85.714 para fazer; 20.000 nos primeiros 570 s. Autorizado pelo jogador.
+- **Luz que pisca (relato do jogador) - causa nomeada pelo pro'prio fork** (`crates/victory-gpu/src/ambient.rs`): "com o
+  builder rodando... enquanto as estruturas que os raios percorrem esta~o parcialmente erradas, essa luz trac,ada **pisca e
+  fica preta em interiores**". O reme'dio do fork e' o switch **`VICTORY_AMBIENT_RT=0.7,1.5`** (existe no exe): mantem a
+  estimativa esta'vevel de luz junto com os raios e segura a luz trac,ada numa banda - "seus detalhes dentro da banda, suas
+  oscilac,o~es e co'modos pretos na~o". **Pro'ximo teste**: mesma cena, com e sem o switch, capturas em quadros
+  consecutivos. Por que as estruturas esta~o "parcialmente erradas": os programas de SOMBRA do fork esta~o em forma
+  APROXIMADA (`docs/wave64-folded.md`: `CS_GenerateShadowMasks` - "sombras de personagem em blocos";
+  `CS_TraceShadowRays_Fullres` - APROXIMADA) e **um recusado**: `CS_TraceShadowRays_FullAdaptive` (o u'nico programa
+  que o tradutor do fork na~o traduz, de 26.180; a CoolFox traduz pela forma "pareada"). Portar a forma parepada da CoolFox
+  para o fork conflita em 18 pontos do tradutor (regra 22: na~o costurar) - e' o trabalho de imagem mais importante e
+  exige calma (traduc,a~o errada de shader pode travar a GPU).
+- **Textura demorada nas cutscenes**: de pro'pósito no perfil do fork (`VICTORY_TEXTURE_STAGE_MS=32`,
+  `VICTORY_TEXTURE_CATCHUP=0`: 32 ms de upload por quadro, sem recuperac,a~o). Teste com switch: `...;VICTORY_TEXTURE_STAGE_MS=96;VICTORY_TEXTURE_CATCHUP=1`.
+- Linha de prova do gancho do builder levada para o fork (`run.rs`); ainda por compilar.

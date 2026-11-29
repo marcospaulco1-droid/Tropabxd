@@ -1,0 +1,4 @@
+﻿antes: ?:\pagefile.sys
+depois: D:\pagefile.sys 32768 49152
+quando: 2026-11-29 12:23:36
+vale depois do reboot; C: fica sem pagefile (sem dump de memoria do kernel).
