@@ -585,6 +585,19 @@ impl Memory {
             }
         }
         self.stats.gone += 1;
+        // Said once and every thousandth time: that the path was taken, and
+        // how often (the memory line does not count it).
+        static NAMED: std::sync::atomic::AtomicU64 = const { std::sync::atomic::AtomicU64::new(0) };
+        let n = NAMED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n == 1 || n.is_multiple_of(1000) {
+            tracing::info!(
+                so_far = n,
+                address = format!("{address:#x}"),
+                pages = packed.len.div_ceil(PAGE),
+                last,
+                "a packed structure gave way to another one at the same address: its pages stay where they are"
+            );
+        }
     }
 
     /// Whether the packed structure at `address` is still in title memory.
