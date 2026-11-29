@@ -1453,6 +1453,21 @@ fn work(scheduler: &'static Scheduler) {
 }
 
 impl Lanes {
+    /// Reads submitted and not yet started, over all queues.
+    fn waiting(&self) -> usize {
+        self.lanes.values().map(|l| l.reads.len()).sum()
+    }
+
+    /// Tells the lines under the frame rate (`victory_gpu::loading`) how
+    /// many reads wait; called under the scheduler's lock wherever that
+    /// number changes, so the overlay needs no lock of its own.
+    fn publish_waiting(&self) {
+        victory_gpu::loading::DSTORAGE_WAITING.store(
+            u32::try_from(self.waiting()).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
     /// Counts a finished request; every 5 s a debug line sums them up.
     fn count(&mut self, job: &Job, started: std::time::Instant) {
         let (requests, bytes, busy) = &mut self.done;
@@ -1466,7 +1481,8 @@ impl Lanes {
         let since = *self.since.get_or_insert(started);
         let elapsed = since.elapsed();
         if elapsed.as_secs() >= 5 {
-            let waiting: usize = self.lanes.values().map(|l| l.reads.len()).sum();
+            let (requests, bytes, busy) = (*requests, *bytes, *busy);
+            let waiting = self.waiting();
             let reading = READING.swap(0, Ordering::Relaxed) as f64 / 1e9;
             let native_attempts = NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed);
             if native_attempts != 0 {
@@ -1484,8 +1500,8 @@ impl Lanes {
                 }
             }
             tracing::debug!(
-                requests = *requests,
-                mb_per_s = format_args!("{:.1}", *bytes as f64 / elapsed.as_secs_f64() / 1e6),
+                requests,
+                mb_per_s = format_args!("{:.1}", bytes as f64 / elapsed.as_secs_f64() / 1e6),
                 busy_workers = format_args!("{:.2}", busy.as_secs_f64() / elapsed.as_secs_f64()),
                 reading_workers = format_args!("{:.2}", reading / elapsed.as_secs_f64()),
                 staging_waits = std::mem::take(&mut self.refused),
@@ -1547,14 +1563,17 @@ impl Lanes {
         self.clock[class] += size * COST[class];
         self.lane_now[class] = lane.clock;
         lane.clock += size;
-        Some(Job {
+        let job = Job {
             lane: id,
             seq,
             request,
             note,
             file,
             staging,
-        })
+        };
+        // the pop above is what changed the count
+        self.publish_waiting();
+        Some(job)
     }
 
     /// Whether a lane's head read has room in staging.
@@ -1638,6 +1657,7 @@ impl Lanes {
             }
         }
         lane.flush();
+        self.publish_waiting();
     }
 }
 
@@ -1748,6 +1768,7 @@ fn close_lane(id: u64) {
     lane.unsubmitted.clear();
     lane.reads.clear();
     lane.statuses.clear(); // releases their arrays and fences
+    lanes.publish_waiting();
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
         lanes = scheduler
             .finished
@@ -2799,6 +2820,7 @@ fn read_into_buffer(request: &Request, mut out: ReadBuffer<'_>) -> Result<(), HR
         victory_gpu::kernel_will_write(out.slice().as_ptr() as usize + done, len - done);
     };
     READING.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    victory_gpu::loading::DSTORAGE_READ_BYTES.fetch_add(done as u64, Ordering::Relaxed);
     result
 }
 
