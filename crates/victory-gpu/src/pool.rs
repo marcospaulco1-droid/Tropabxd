@@ -217,11 +217,11 @@ impl<B: Clone> Pool<B> {
     /// A piece of `len` bytes and the memory it lies in, and whether that
     /// part was ever used before; `make` makes a block when none has room.
     fn take(&mut self, len: u64, align: u64, now: u64, make: impl FnMut() -> Option<B>) -> Option<(Piece, B, bool)> {
-        self.take_ripe(len, align, now, Ripe::ALL, make)
+        self.take_ripe(len, align, now, Ripe::ALL, make, true)
     }
 
     /// The same from a block that is ripe, if one has room; `make` makes one
-    /// ahead too, when few are empty.
+    /// ahead too, when few are empty and `grow` allows a block.
     fn take_ripe(
         &mut self,
         len: u64,
@@ -229,6 +229,7 @@ impl<B: Clone> Pool<B> {
         now: u64,
         ripe: Ripe,
         mut make: impl FnMut() -> Option<B>,
+        grow: bool,
     ) -> Option<(Piece, B, bool)> {
         // With blocks made ahead, what would be an allocation of its own (and
         // new when the card first reads it) lies in one of those too.
@@ -257,6 +258,13 @@ impl<B: Clone> Pool<B> {
         // small texture. Existing free ranges remain usable during backoff.
         let (i, start) = match found {
             Some(found) => found,
+            // Not allowed a block of its own (`grow`, [`texture`]): `make` is
+            // not asked, so nothing failed and the pool holds back nobody.
+            // (Asked and answered `None`, it did hold back for half a second,
+            // and every other thread's texture that needed a block came as
+            // an allocation of its own meanwhile: run 20261129-074953, where
+            // the upload of such a one refused the list.)
+            None if !grow => return None,
             None => {
                 let memory = self.grow(now, &mut make)?;
                 let i = self.add(memory, ripe.started);
@@ -271,7 +279,9 @@ impl<B: Clone> Pool<B> {
                 }
             }
             let empty = self.blocks.iter().flatten().filter(|b| b.free.whole(BLOCK)).count();
-            if empty < ripe.ahead
+            // (Asked only when a block may be made: answered `None` by one that
+            // may not, this held the pool back as a failed block does.)
+            if grow && empty < ripe.ahead
                 && let Some(memory) = self.grow(now, &mut make)
             {
                 self.add(memory, ripe.started);
@@ -511,15 +521,29 @@ fn made_now(texture: &ID3D12Resource) {
     recent.push_back((texture.as_raw() as usize, now));
 }
 
+/// The key a texture cut from a block holds its [`Reclaim`] under.
+const PIECE: GUID = GUID::from_u128(0x6f0e2f0c_5a59_4b1e_9a3f_7f4d2c9be713);
+
+/// Whether `texture` was cut from a block ([`texture`]): it holds the object
+/// that gives its piece back ([`give_back_with`]). One made as an allocation
+/// of its own does not, and takes no aliasing barrier: a committed resource
+/// cannot be aliased, and the card refuses the list that says so (run
+/// 20261129-074953, the debug layer's message 528).
+pub(crate) fn holds(texture: &ID3D12Resource) -> bool {
+    let mut size = 0u32;
+    // SAFETY: a live texture; only the size of what it holds under the key
+    // is asked for (nothing is read), which fails when it holds nothing.
+    unsafe { texture.GetPrivateData(&PIECE, &mut size, None).is_ok() }
+}
+
 /// Makes `texture` give `piece` back when the last reference to it goes.
 fn give_back_with(texture: &ID3D12Resource, piece: Piece) {
-    const KEY: GUID = GUID::from_u128(0x6f0e2f0c_5a59_4b1e_9a3f_7f4d2c9be713);
     let made = Box::into_raw(Box::new(Reclaim { methods: &RECLAIM.0, references: AtomicU32::new(1), piece }));
     // SAFETY: a COM object of ours with one reference, which this takes and
     // drops at the end; the texture takes its own.
     unsafe {
         let object = IUnknown::from_raw(made.cast());
-        if texture.SetPrivateDataInterface(&KEY, &object).is_err() {
+        if texture.SetPrivateDataInterface(&PIECE, &object).is_err() {
             // Never given back: the piece stays taken, nothing is reused
             // under a texture that may be alive.
             std::mem::forget(object);
@@ -561,9 +585,6 @@ pub(crate) unsafe fn texture(
     }
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let (piece, heap, again) = lock(&TEXTURES).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || {
-        if !grow {
-            return None;
-        }
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: BLOCK,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
@@ -583,7 +604,7 @@ pub(crate) unsafe fn texture(
             return None;
         }
         heap
-    })?;
+    }, grow)?;
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
     // it is taken.
@@ -666,50 +687,73 @@ mod tests {
         assert!(!r.fits(720 * K + 1, 4 * K));
     }
 
-    /// With no block to make, a piece is cut only from a block the pool
-    /// holds, of the ripe ones, and the question says so beforehand.
+    /// With no block to make (`grow` false), a piece is cut only from a block
+    /// the pool holds, of the ripe ones, and the question says so beforehand.
     #[test]
     fn with_no_block_to_make_a_piece_comes_only_from_what_the_pool_holds() {
         let mut pool: Pool<u32> = Pool::new(SPARE);
-        let none = || None;
-        // Nothing held, nothing to make: nothing, and nothing fits. (A block
-        // that was not made is not asked for again for 500 ms, as after a
-        // failed one; the clock goes past that here.)
         const T: u64 = 1000;
-        assert!(pool.take(4096, 4096, T, none).is_none());
+        let not_allowed = |pool: &mut Pool<u32>, len: u64| pool.take_ripe(len, 65536, T, Ripe::ALL, || None, false);
+        // Nothing held, nothing to make: nothing, and nothing fits.
+        assert!(not_allowed(&mut pool, 4096).is_none());
         assert!(!pool.free_fits(4096, 4096, Ripe::ALL));
         const M: u64 = 1024 * 1024;
         let (piece, _, _) = pool.take(M, 65536, T + 500, || Some(1)).unwrap();
         assert!(pool.free_fits(M, 65536, Ripe::ALL));
         // The rest of that block, with nothing to make: 15 MiB, then the most
         // a cut takes without blocks made ahead (half a block), then the last 16.
-        let (a, _, _) = pool.take(15 * M, 65536, T + 500, none).unwrap();
+        let (a, _, _) = not_allowed(&mut pool, 15 * M).unwrap();
         assert_eq!(a.block, piece.block);
         assert!(!pool.free_fits(33 * M, 65536, Ripe::ALL));
         assert!(pool.free_fits(32 * M, 65536, Ripe::ALL));
-        let (b, _, _) = pool.take(32 * M, 65536, T + 500, none).unwrap();
+        let (b, _, _) = not_allowed(&mut pool, 32 * M).unwrap();
         assert_eq!(b.block, piece.block);
         assert!(pool.free_fits(16 * M, 65536, Ripe::ALL));
-        let (rest, _, again) = pool.take(16 * M, 65536, T + 500, none).unwrap();
+        let (rest, _, again) = not_allowed(&mut pool, 16 * M).unwrap();
         assert_eq!((rest.block, again), (piece.block, false));
         // Full: not a byte more, and the question says so.
         assert!(!pool.free_fits(1, 65536, Ripe::ALL));
-        assert!(pool.take(1, 65536, T + 500, none).is_none());
-        // Given back and rested, it fits again (while the block that was not
-        // made is still not asked for: a free range needs none).
+        assert!(not_allowed(&mut pool, 1).is_none());
+        // Given back and rested, it fits again (while no block is made: a
+        // free range needs none).
         pool.give(rest, T);
         assert!(!pool.free_fits(65536, 65536, Ripe::ALL));
-        let (again, _, _) = pool.take(16 * M, 65536, T + REST, none).unwrap();
+        let (again, _, _) = pool.take_ripe(16 * M, 65536, T + REST, Ripe::ALL, || None, false).unwrap();
         assert_eq!((again.block, again.start, again.len), (rest.block, rest.start, rest.len));
         // A block made at a submission that has not finished is not asked of
         // until it has (a block every submission begun before its making has
         // left behind).
         let unripe = Ripe { started: 7, finished: 0, ahead: 0 };
-        let (late, _, _) = pool.take_ripe(1024 * 1024, 65536, T + 2000, unripe, || Some(2)).unwrap();
+        let (late, _, _) = pool.take_ripe(1024 * 1024, 65536, T + 2000, unripe, || Some(2), true).unwrap();
         assert_ne!(late.block, piece.block);
         let asking = |finished| pool.free_fits(1024 * 1024, 65536, Ripe { started: 0, finished, ahead: 1 });
         assert!(!asking(6));
         assert!(asking(7));
+    }
+
+    /// An ask not allowed a block holds nobody back (its maker is not asked,
+    /// so nothing failed); an allowed one whose maker fails holds back for
+    /// half a second, as it always did. Held back by the first kind, the pool
+    /// turned every other thread's texture that needed a block into an
+    /// allocation of its own (run 20261129-074953).
+    #[test]
+    fn an_ask_not_allowed_a_block_holds_nobody_back() {
+        const M: u64 = 1024 * 1024;
+        const T: u64 = 1000;
+        let mut pool: Pool<u32> = Pool::new(SPARE);
+        // Not allowed, and nothing held: nothing.
+        assert!(pool.take_ripe(M, 65536, T, Ripe::ALL, || None, false).is_none());
+        // Allowed, at the same clock: made at once (half its block taken, the
+        // most a cut takes without blocks made ahead).
+        let (_, made, _) = pool.take_ripe(32 * M, 65536, T, Ripe::ALL, || Some(1), true).unwrap();
+        assert_eq!(made, 1);
+        let _ = pool.take_ripe(M, 65536, T, Ripe::ALL, || None, false).unwrap();
+        // Allowed, and the maker fails (32 MiB asked, 31 MiB free in the one
+        // block held): held back from T to T + 500.
+        assert!(pool.take_ripe(32 * M, 65536, T, Ripe::ALL, || None, true).is_none());
+        assert!(pool.take_ripe(32 * M, 65536, T + 499, Ripe::ALL, || Some(3), true).is_none());
+        let (_, made, _) = pool.take_ripe(32 * M, 65536, T + 500, Ripe::ALL, || Some(3), true).unwrap();
+        assert_eq!(made, 3);
     }
 
     #[test]
@@ -799,7 +843,7 @@ mod tests {
             Some(made.get())
         };
         let at = |started, finished| Ripe { started, finished, ahead: 2 };
-        let take = |pool: &mut Pool<u64>, ripe| pool.take_ripe(BLOCK / 2, 65536, 0, ripe, make).unwrap().1;
+        let take = |pool: &mut Pool<u64>, ripe| pool.take_ripe(BLOCK / 2, 65536, 0, ripe, make, true).unwrap().1;
         // Nothing runs: at once, and two are made ahead, one a time.
         assert_eq!(take(&mut pool, at(0, 0)), 1);
         assert_eq!(made.get(), 2);
@@ -815,7 +859,7 @@ mod tests {
         assert_eq!(take(&mut pool, at(7, 4)), 4);
         assert_eq!(take(&mut pool, at(7, 5)), 4);
         // A whole block's worth too.
-        assert_eq!(pool.take_ripe(BLOCK, 65536, 0, at(8, 7), make).unwrap().1, 5);
+        assert_eq!(pool.take_ripe(BLOCK, 65536, 0, at(8, 7), make, true).unwrap().1, 5);
         // Off: the first with room, whatever its age, none ahead.
         let n = made.get();
         assert_eq!(pool.take(BLOCK / 2, 65536, 0, make).unwrap().1, 6);

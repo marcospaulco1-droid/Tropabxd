@@ -907,7 +907,10 @@ fn record_upload(
     const COPY_DEST: u32 = 0x400;
     // A texture cut from a block may lie where another did: what the card
     // holds of that one is done with before the first upload into this one.
-    if crate::pool::on() && !staging.uploaded.load(Relaxed) {
+    // Only such a one: an aliasing barrier on a texture that is an allocation
+    // of its own is refused (a committed resource cannot be aliased), and
+    // with it the whole list (run 20261129-074953).
+    if crate::pool::on() && !staging.uploaded.load(Relaxed) && crate::pool::holds(texture) {
         let aliasing = D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
