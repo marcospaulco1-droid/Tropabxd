@@ -295,9 +295,12 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         host.reset();
         let bytes = host.scratch_kept();
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        // (Fewer kept since: those past the most go now, with their allocators.)
+        // (Fewer kept since: those past the most go now, with their allocators.
+        // The first in go first: a list is taken from the end, so those at the
+        // front are the longest idle, and each keeps the most any list of its
+        // allocators recorded, as the opening of the world did.)
         while idle.0.len() > most {
-            let Idle(_, kept) = idle.0.pop().unwrap();
+            let Idle(_, kept) = idle.0.remove(0);
             idle.1 -= kept;
         }
         if idle.0.len() < most && idle.1 + bytes <= IDLE_MOST.1 {
