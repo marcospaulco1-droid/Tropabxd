@@ -809,11 +809,13 @@ fn log_memory() {
         let [blocks, free, _] = crate::pool::memory();
         let (arenas, carded) = crate::shadow::card_uses_mib();
         let rendered = targets[1] >> 20;
-        let named = blocks + arenas + carded + rendered;
+        // The heaps texture levels are given from, and the tiles given of them.
+        let (heaps, given) = (crate::tiles::pool_bytes() >> 20, crate::tiles::given_total() >> 20);
+        let named = blocks + arenas + carded + rendered + heaps;
+        let in_use = card[1] >> 20;
         tracing::info!(
-            "memory of the card by use: {blocks} MB in blocks of textures ({free} MB of them free), {arenas} MB in the arenas title memory by address is taken to, {carded} MB in the card's copies of title buffers, {rendered} MB in host textures the host renders to or writes; {} MB in use in all, {} MB of it other than these",
-            card[1],
-            card[1].saturating_sub(named)
+            "memory of the card by use: {blocks} MB in blocks of textures ({free} MB of them free), {heaps} MB in heaps of texture levels given on demand ({given} MB of their tiles given), {arenas} MB in the arenas title memory by address is taken to, {carded} MB in the card's copies of title buffers, {rendered} MB in host textures the host renders to or writes; {in_use} MB in use in all, {} MB of it other than these",
+            in_use.saturating_sub(named)
         );
     }
     tracing::info!(

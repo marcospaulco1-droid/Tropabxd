@@ -126,6 +126,12 @@ pub(crate) fn given_total() -> u64 {
     STATS[2].load(Ordering::Relaxed)
 }
 
+/// The bytes of the pool's heaps the card holds now (for the memory line,
+/// `crate::copystat`): what [`given_total`] is given from.
+pub(crate) fn pool_bytes() -> u64 {
+    STATS[3].load(Ordering::Relaxed)
+}
+
 /// One heap of the pool and its free runs of tiles (first tile, tiles), in
 /// order, no two touching.
 struct Heap {
@@ -160,6 +166,16 @@ fn take(device: &ID3D12Device, count: u32) -> Option<(ID3D12Heap, usize, Vec<(u3
     let index = match found {
         Some(index) => index,
         None => {
+            // A heap is 64 MiB of the card's memory ([`HEAP_TILES`], [`TILE`]):
+            // made only while the card's memory in use leaves
+            // `crate::resource::REAL_MARGIN` under its budget, as a block of
+            // the texture pool is (`crate::pool::texture`). Until run
+            // 20261129-081934 it was made whatever the card held: that run
+            // ended with 16,663 MB in use, 4.7 GB of it neither in blocks of
+            // textures nor in arenas, card copies or host targets.
+            if !crate::resource::card_margin() {
+                return None;
+            }
             let desc = D3D12_HEAP_DESC {
                 SizeInBytes: u64::from(HEAP_TILES) * TILE,
                 Properties: D3D12_HEAP_PROPERTIES {
