@@ -1148,3 +1148,20 @@ DEFEITO REGISTRADO: sem RT o fork SAIU SOZINHO aos 112 s no mundo (quadro 3502):
 IMAGEM (folha runs/20261129-133951/capture/ab-band-1-2.png): sala com o rebati quaente e o veu de luz do estado claro da base, um pouco mais escura e mais contrastada; esta'vel de quadro a quadro. E' a candidata a perfil de jogo.
 CUSTO EM JOGO (run 20261129-134606, play 300 s, RT + faixa 1,0-2,0; controle 125820): mediana 14,3 fps (70 ms) contra 14,7 (68 ms) - NEUTRA na mediana; paradas > 1 s: 0 (controle: 2, 4,4 s); preparo 33 ms (39), espera pela placa 17,4 (4,7): os dois passos da estimativa (Radiance 1280x720 + Resolve 2560x1440, por quadro) custam ~13 ms de GPU; p90 do quadro 200 (171). Viva ate' o fim, 0 traduzidos em jogo.
 VEREDITO H13b/H13b2: CONFIRMADA como reme'dio de perfil (ligar VICTORY_AMBIENT_RT=1.0,2.0 com o RT). Na~o e' a cura: a cura e' a causa raiz (estruturas dina^micas que se sobrepoem) e hoje o reme'dio gasta 13 ms de GPU por quadro que faltam para os 60 fps.
+
+
+## H13g - FORMA DO RUIDO SALPICADO DA PRINT (20261129 13:59, run 20261129-135146; diag, RT + faixa 1,0-2,0, capturas 1700-2150 de 3 em 3 = a cena inteira do barco; viva 260 s)
+FORMA (quadros 2126, 2078 e o zoom capture/zoom-speckle-2126.png): pontinhos de 2-4 pixels, amarelo claro/branco, vermelho/rosa e verde, tipo "estatica" de sal e pimenta, SO' NA AGUA, na faixa onde a agua e' vista em a^ngulo rasante e bateria o reflexo do sol; a agua verde mais pro'xima da ca^mera, o barco, o ce'u e o mangue esta~o limpos. Quadro 2126 (barco visto de longe): um reta^ngulo de confete na a'gua em frente ao barco. Quadro 2078: salpicado na a'gua a` esquerda e a` direita, atra's do personagem. Em 9 dos 151 quadros passa de 200 pontos coloridos; na mediana dos quadros: 0 (e' intermitente, depende do a^ngulo).
+NUMEROS (tools/speckle.py --de 1700): rosa 707, verde 8.183, ciano 794 pontos na janela; 2126 = 3.526 verdes e 69.563 pontos isolados; 2078 = 2.134 verdes. Na regia~o salpicada o desvio por canal e' 76/61/47 contra 32/38/52 numa a'gua limpa: cada pixel do brilho sai com uma cor aleato'ria.
+LEITURA: e' o termo especular/reflexo da a'gua saindo com valor lixo por pixel. Candidatos, por ordem: (1) a luz da a'gua em blocos (`water_shading:CS_TransmissionVolumetrics_Tiled` e `_Tiled_LocalLights`), que no PC roda na forma onda larga e que o fork diz custar ~15 ms de GPU por quadro (make.rs `WATER_LIGHT`; `VICTORY_WATER_LIGHT=0` a tira: "a a'gua fica sem a luz da pro'pria profundidade, mais escura e mais azul"); (2) o reflexo trac,ado em meia resoluc,a~o (`CS_RayMiss`, `VICTORY_AMBIENT_SPECULAR=1` no perfil); (3) lixo das sondas de tela (o fork tem um depurador o'tico `VICTORY_AMBIENT_CHROMA_SCRUB=1` para "acid-green e electric-cyan spikes ... on thin foliage edges"). Todos os switches esta~o no exe (regra 4: release e diag).
+TESTE EM CURSO 14:02 (H13h): mesma diag com VICTORY_WATER_LIGHT=0 -> tools/speckle.py na mesma janela + tempo de GPU por comando.
+IMAGEM DA FAIXA AO AR LIVRE (folhas capture/sheet-barco-1 a 3): ce'u, a'gua, sombra suave projetada no console do barco (quadro 2048), sem queda de luz visi'vel em escala de folha; na~o medi quedas com o flicker.py nesta cena.
+
+
+## H13h - REFUTADA 20261129 14:10 (run 20261129-140106: mesma diag do barco com VICTORY_WATER_LIGHT=0; linha de prova: "dropped 2.0/frame ... the water's tiled light on a host of 32-lane waves, left out (VICTORY_WATER_LIGHT=0)")
+| | 135146 (luz da a'gua ligada) | 140106 (desligada) |
+| salpicos verdes / rosas na janela | 8.183 / 707 | 25.988 / 5.318 |
+| quadros com mais de 200 salpicos coloridos | 9 de 151 | 23 de 151 |
+| quedas de luz (faixa 1,0-2,0 ao ar livre) | 1 de 151 (-23%) | 0 de 142 |
+A luz da a'gua em blocos NA'O e' a causa do salpicado: sem ela a a'gua fica mais escura e o salpicado aparece em mais quadros (mesma forma: faixas de a'gua em a^ngulo rasante ao redor do barco). A faixa 1,0-2,0 ao ar livre: esta'vel (1 queda leve em 151).
+PROXIMO (H13i, em curso 14:12): VICTORY_AMBIENT_SPECULAR=0 (estimativa do reflexo); depois VICTORY_AMBIENT_CHROMA_SCRUB=1.
