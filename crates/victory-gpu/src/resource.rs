@@ -1742,7 +1742,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// says there is no room for a texture: the most a frame's render targets and
 /// the driver's own work take on top of what is made at a moment.
 #[cfg(windows)]
-const REAL_MARGIN: u64 = 256 << 20;
+pub(crate) const REAL_MARGIN: u64 = 256 << 20;
 
 /// Since the start: askings of [`room`] that found room by what is kept and
 /// the free space in texture blocks, with the card's memory in use at its

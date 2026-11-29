@@ -5243,7 +5243,11 @@ pub(crate) fn arena_room_kept() -> u64 {
     if most == 0 || !cards() || !crate::pipeline::builder_allowed() {
         return 0;
     }
-    arena_room(most, ARENA_BYTES[0].load(Ordering::Relaxed))
+    let (on_card, turned_down) = (ARENA_BYTES[0].load(Ordering::Relaxed), ARENA_BYTES[1].load(Ordering::Relaxed));
+    // A scene that asked for more arenas than `most` keeps that much: what it
+    // asked for is on the card or was turned down, and one turned down takes
+    // its room again as soon as the card has it (it is asked for again).
+    arena_room(most.max(on_card.saturating_add(turned_down)), on_card)
 }
 
 /// [`arena_room_kept`]'s `most` for a card's `budget` and the MiB
@@ -5260,6 +5264,18 @@ fn arena_room_asked(budget: u64, asked: Option<u64>, card_most: u64) -> u64 {
 /// turned down takes none of it (its bytes are not on the card).
 fn arena_room(most: u64, held: u64) -> u64 {
     most.saturating_sub(held)
+}
+
+/// Whether an arena of `len` bytes has room on the card ([`by_address`]): what
+/// is in use, with the arena, stays [`crate::resource::REAL_MARGIN`] short of
+/// the budget. It asked for 97 % of the budget before, like a texture, and
+/// the same happened to it: in run 20261128-222654 the card's use went on
+/// growing after the texture queue had stopped (render targets of a scene
+/// cut, and the arenas themselves, 17 to 21 of them) from 14,914 MB of a
+/// 14,918 MB budget to 15,599 of 14,827, and 8 arenas were then turned down
+/// in the cut, 256 MB of them, each of them to be read over the bus.
+fn arena_fits(budget: u64, used: u64, len: u64) -> bool {
+    used.saturating_add(len).saturating_add(crate::resource::REAL_MARGIN) <= budget
 }
 
 /// Bytes on the card's memory held by arenas of title memory by address
@@ -5287,7 +5303,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     // At most [`arena_card_most`] on the card's own memory, and while it has
     // room; past that the side shaders see is in the PC's memory.
     let most = arena_card_most();
-    let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
+    let room = host.video_memory().is_none_or(|[budget, used, ..]| arena_fits(budget, used, len));
     // Asked for against `most` first; given back at once if it is not taken.
     let within = room && ARENA_USED.fetch_add(len, Ordering::Relaxed) + len <= most;
     let (staging, data) = host.shared_buffer(len)?;
@@ -5545,7 +5561,8 @@ pub(crate) fn exact_line(frames: f64) {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        WINDOW, arena_room, arena_room_asked, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits,
+        WINDOW, arena_fits, arena_room, arena_room_asked, cover, default_card_limits_mb, grid, holder, longest_tail,
+        resolve_card_limits,
         tail_of, window_of,
     };
 
@@ -5602,6 +5619,50 @@ mod window_tests {
         assert_eq!(arena_room(most, u64::MAX), 0);
         // Kept off: `VICTORY_MEMORY_ARENA_ROOM_MB=0` keeps nothing.
         assert_eq!(arena_room(0, 0), 0);
+    }
+
+    /// An arena has room only with the card's margin to spare, whatever the
+    /// rest of the card holds.
+    #[test]
+    fn an_arena_has_room_with_the_card_s_margin_to_spare() {
+        const MIB: u64 = 1 << 20;
+        let budget = 14_827 * MIB;
+        let margin = 256 * MIB;
+        let arena = 64 * MIB;
+        // Run 20261128-222654 at 01:30:34: 15,501 MB in use: no room.
+        assert!(!arena_fits(budget, 15_501 * MIB, arena));
+        // Exactly the arena and the margin short: room; a byte more in use: none.
+        assert!(arena_fits(budget, budget - margin - arena, arena));
+        assert!(!arena_fits(budget, budget - margin - arena + 1, arena));
+        // The 97 % rule would have said room here, with the card over its budget.
+        assert!(!arena_fits(budget, budget - arena, arena));
+        // A budget the card does not tell (0) leaves no room.
+        assert!(!arena_fits(0, 0, arena));
+        // Nothing to take: room whenever the card is within its margin.
+        assert!(arena_fits(budget, budget - margin, 0));
+    }
+
+    /// A scene that asked for more arenas than `most` has that much kept: the
+    /// caller widens `most` to what was asked for (on the card and turned
+    /// down), so a turned-down arena's room is kept to be taken again.
+    #[test]
+    fn the_room_kept_follows_what_the_arenas_asked_for() {
+        const MIB: u64 = 1 << 20;
+        let most = 1_834 * MIB;
+        let kept = |on_card: u64, turned_down: u64| arena_room(most.max(on_card + turned_down), on_card);
+        // Run 20261128-222654's scene cut: 21 arenas, 1,344 MB asked for, of
+        // which 1,088 MB on the card and 256 MB turned down. Under `most`: the
+        // whole of it less what is on the card is kept, which holds the 256.
+        assert_eq!(kept(1_088 * MIB, 256 * MIB), most - 1_088 * MIB);
+        assert!(kept(1_088 * MIB, 256 * MIB) >= 256 * MIB);
+        // A scene that asks for more than `most`: `most` is widened to what was
+        // asked for, and exactly the part turned down is kept.
+        assert_eq!(kept(2_304 * MIB, 512 * MIB), 512 * MIB);
+        // Nothing turned down: nothing more than `most` is kept for.
+        assert_eq!(kept(2_304 * MIB, 0), 0);
+        // Everything asked for on the card, and more than `most`: nothing more
+        // kept, and never below zero.
+        assert_eq!(kept(u64::MAX, 0), 0);
     }
 
     /// How much is kept: an eighth of the budget unless the switch says,
