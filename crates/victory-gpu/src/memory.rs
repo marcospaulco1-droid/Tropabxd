@@ -66,7 +66,7 @@
 //! shortcut: pages a list does not name are looked at again in turn, over
 //! [`SWEEP`] frames.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use victory_shader::emit::{MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
@@ -117,11 +117,90 @@ const VIEW: u64 = 256 << 10;
 const BUILT: u64 = 4 << 20;
 /// The biggest title buffer whose builder results come back.
 const BACK: u64 = 256 << 10;
-/// Pages taken from the faults, of one frame and in all, at most: a ray in a
-/// structure that is not right goes anywhere, and 2,048 a frame took all the
-/// pages there are in the first seconds (run light-4).
+/// Pages taken from the faults in one frame, at most: a ray in a structure
+/// that is not right goes anywhere, and 2,048 a frame took all the pages
+/// there are in the first seconds (run light-4).
 const FAULTS: usize = 128;
+/// Pages taken from the faults in all, at most, while the old once-only
+/// budget is kept (`VICTORY_RT_FAULT_KEEP=0`).
 const FAULTS_ALL: usize = 2048;
+/// The faulted pages' budget in MiB when none is given.
+const FAULT_MB: u64 = 1024;
+
+/// The number of pages `VICTORY_RT_FAULT_MB` asks for (1024 MiB by default).
+fn fault_pages(value: Option<&str>) -> usize {
+    let mb = value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(FAULT_MB);
+    mb.saturating_mul(1 << 20).div_ceil(PAGE) as usize
+}
+
+/// Whether faulted pages are recycled under a budget. `=0` keeps the old,
+/// once-only budget ([`FAULTS_ALL`]): before, a page a ray found empty was
+/// taken only until 2,048 had been in a session, and then every later one
+/// was read as zero for the rest of the run (run 20261128-231620 with the
+/// builder on: 250-680 pages a frame without a copy while the world was
+/// built, the figures in the foreground as dark silhouettes in frame 1700).
+fn recycle_faults(value: Option<&str>) -> bool {
+    value.is_none_or(|v| v.trim() != "0")
+}
+
+fn fault_recycle() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| recycle_faults(std::env::var("VICTORY_RT_FAULT_KEEP").ok().as_deref()))
+}
+
+fn fault_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| fault_pages(std::env::var("VICTORY_RT_FAULT_MB").ok().as_deref()))
+}
+
+/// The pages taken from the faults, and the order they came in: the oldest
+/// that nothing needs go back first ([`Faults::retire`]).
+#[derive(Default)]
+struct Faults {
+    live: HashSet<u64>,
+    order: VecDeque<u64>,
+}
+
+impl Faults {
+    fn add(&mut self, page: u64) {
+        if self.live.insert(page) {
+            self.order.push_back(page);
+        }
+    }
+
+    fn forgot(&mut self, page: u64) {
+        self.live.remove(&page);
+    }
+
+    fn len(&self) -> usize {
+        self.live.len()
+    }
+
+    /// The oldest pages to let go while over `limit`, leaving the protected
+    /// ones in the ring. Each page is looked at at most once per call.
+    fn retire(&mut self, limit: usize, mut protected: impl FnMut(u64) -> bool) -> Vec<u64> {
+        let mut gone = Vec::new();
+        for _ in 0..self.order.len() {
+            if self.live.len() <= limit {
+                break;
+            }
+            let Some(page) = self.order.pop_front() else { break };
+            if !self.live.contains(&page) {
+                continue;
+            }
+            if protected(page) {
+                self.order.push_back(page);
+                continue;
+            }
+            self.live.remove(&page);
+            gone.push(page);
+        }
+        gone
+    }
+}
 /// Frames over which every page is looked at once.
 const SWEEP: usize = 128;
 
@@ -185,8 +264,8 @@ struct Memory {
     free: Vec<(usize, usize)>,
     /// Copies of title buffers the builder may store in.
     open: std::collections::HashSet<usize>,
-    /// Pages taken from faults.
-    faulted: usize,
+    /// Pages taken from faults, and the order they came in.
+    fault_held: Faults,
     /// Copy indices reached through pointer fault notes.  The stable path
     /// only needs the count above for metrics; selective sync uses this list.
     faulted_copies: Vec<usize>,
@@ -272,7 +351,7 @@ impl Memory {
             packed_sweep: 0,
             free: Vec::new(),
             open: Default::default(),
-            faulted: 0,
+            fault_held: Faults::default(),
             faulted_copies: Vec::new(),
             heaps: HashMap::new(),
             frame: u64::MAX,
@@ -424,6 +503,34 @@ impl Memory {
         // The lowest first.
         self.free.extend((0..(ARENA / PAGE) as usize).rev().map(|i| (n, at + i * PAGE as usize)));
         true
+    }
+
+    /// Give `page`'s arena place back and clear its directory entry.
+    fn release(&mut self, page: u64) {
+        self.fault_held.forgot(page);
+        let Some(held) = self.pages.remove(&page) else { return };
+        self.free.push((held.copy, held.at));
+        // SAFETY: an entry of the directory, under the mutex.
+        unsafe { self.entry(page).write_volatile(0) };
+    }
+
+    /// Faulted pages that may still be wanted stay: those of a packed
+    /// structure, and ones taken or looked at in the last [`YOUNG`] frames.
+    /// The rest go back oldest first until the budget is met.
+    fn retire_faults(&mut self) {
+        let frame = self.frame;
+        let pages = &self.pages;
+        let gone = self.fault_held.retire(fault_limit(), |page| {
+            pages.get(&page).is_some_and(|held| {
+                held.owners != 0
+                    || held.theirs
+                    || held.born.saturating_add(YOUNG) >= frame
+                    || held.looked.saturating_add(YOUNG) >= frame
+            })
+        });
+        for page in gone {
+            self.release(page);
+        }
     }
 
     /// `page` is held at `at` in the arena that is `copy`.
@@ -698,16 +805,24 @@ impl Memory {
             return;
         }
         pages.sort_unstable();
+        // Enforce the fault budget before allocating, not merely
+        // before counting and uploading an already allocated page.
+        let recycle = fault_recycle();
+        let limit = if recycle { fault_limit() } else { FAULTS_ALL };
         let mut made = 0;
         for &page in &pages {
             if self.copy_of(page).is_none() {
-                // Enforce the fault budget before allocating, not merely
-                // before counting and uploading an already allocated page.
-                if made >= FAULTS || self.faulted >= FAULTS_ALL || !self.map(page) {
+                if made >= FAULTS || self.fault_held.len() >= limit || !self.map(page) {
                     continue;
                 }
                 made += 1;
-                self.faulted += 1;
+                if self.pages.contains_key(&page) {
+                    self.fault_held.add(page);
+                }
+            }
+            // A page may be faulted again before what it holds is on the
+            // card. What the title wrote since it was taken goes up here.
+            if self.pages.contains_key(&page) {
                 self.bring(page, page + 1);
             }
             if let Some(copy) = self.copy_of(page) {
@@ -715,6 +830,9 @@ impl Memory {
                     self.faulted_copies.push(copy);
                 }
             }
+        }
+        if recycle {
+            self.retire_faults();
         }
         self.stats.faults += pages.len() as u64;
         // Each is an access that read 0 or was dropped.
@@ -822,7 +940,7 @@ impl Memory {
             "title memory by address: {} pages ({} MB) in {} arenas, {} copies in all; per frame {:.0} dispatches that read, {:.0} that build, \
              {:.1} pages that had no copy, {:.1} pages turned down, {:.1} results brought back; {:.0} pages looked at, {:.1} KB changed, \
              {:.1} packed structures ({} there), {:.2} ms; {} windows; since the last line {} KB of packed structures came and {} of them went, \
-             and pages for constants {}, views written {}, others {}, upload memory {}, faults in all {}; selective copies unique {:.0}, refreshed {:.0}",
+             and pages for constants {}, views written {}, others {}, upload memory {}, faults in all {}; selective copies unique {:.0}, refreshed {:.0}; pages held from faults {} of {} ({})",
             self.pages.len(),
             (self.pages.len() as u64 * PAGE) >> 20,
             self.arenas.len(),
@@ -844,9 +962,12 @@ impl Memory {
             s.came[1],
             s.came[2],
             s.came[3],
-            self.faulted,
+            s.faults,
             s.selective_unique as f64 / frames,
-            s.selective_refreshed as f64 / frames
+            s.selective_refreshed as f64 / frames,
+            self.fault_held.len(),
+            if fault_recycle() { fault_limit() } else { FAULTS_ALL },
+            if fault_recycle() { "recycled under the budget" } else { "the once-only budget" }
         );
         self.stats.from = Some((now, self.frame));
     }
@@ -1354,6 +1475,71 @@ mod dump {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The faulted pages' budget in pages: 1024 MiB when none is given, the
+    /// number asked for otherwise, and the default again for 0, for junk and
+    /// for an overflow (a budget that wrapped into a small one would retire
+    /// pages that were wanted).
+    #[test]
+    fn the_fault_budget_is_a_number_of_pages_that_does_not_wrap() {
+        assert_eq!(fault_pages(None), 1024 << 20 >> 16);
+        assert_eq!(fault_pages(Some("512")), 512 << 20 >> 16);
+        assert_eq!(fault_pages(Some(" 2048 ")), 2048 << 20 >> 16);
+        assert_eq!(fault_pages(Some("0")), 1024 << 20 >> 16);
+        assert_eq!(fault_pages(Some("abc")), 1024 << 20 >> 16);
+        // u64::MAX MiB saturates: the budget is every page there could be (it
+        // does not wrap into a small one), 2^64 bytes rounded up to pages.
+        assert_eq!(fault_pages(Some(u64::MAX.to_string().as_str())), 1 << 48);
+    }
+
+    /// Recycling is on unless asked off: `=0` keeps the old once-only budget.
+    #[test]
+    fn faulted_pages_are_recycled_unless_asked_off() {
+        assert!(recycle_faults(None));
+        assert!(recycle_faults(Some("1")));
+        assert!(recycle_faults(Some("0 ")) == false);
+        assert!(!recycle_faults(Some("0")));
+    }
+
+    /// Over the budget the oldest faulted pages go back, and stay the ones a
+    /// packed structure owns, the ones held for it alone, and the ones taken
+    /// or looked at in the last frames.
+    #[test]
+    fn the_oldest_faulted_pages_go_back_first_and_the_wanted_stay() {
+        let mut faults = Faults::default();
+        for page in 1..=6 {
+            faults.add(page);
+        }
+        // A page taken twice is one page.
+        faults.add(3);
+        assert_eq!(faults.len(), 6);
+        // Nothing protected, room for four: the two oldest go.
+        let gone = faults.retire(4, |_| false);
+        assert_eq!(gone, vec![1, 2]);
+        assert_eq!(faults.len(), 4);
+        // Under the budget nothing goes, whatever is protected.
+        assert!(faults.retire(4, |_| false).is_empty());
+        // Room for two, and 3 and 4 protected: 5 and 6 go, 3 and 4 stay in
+        // the ring for a later call.
+        let gone = faults.retire(2, |page| page == 3 || page == 4);
+        assert_eq!(gone, vec![5, 6]);
+        assert_eq!(faults.len(), 2);
+        // All protected and over the budget: nothing goes now (the call
+        // ends: it does not turn on the ring), and they are still there.
+        let gone = faults.retire(1, |_| true);
+        assert!(gone.is_empty());
+        assert_eq!(faults.len(), 2);
+        // Unprotected again: the oldest of the two goes.
+        assert_eq!(faults.retire(1, |_| false), vec![3]);
+        // A page let go another way (its structure went) is forgotten, and
+        // is skipped when its turn comes in the ring.
+        faults.add(9);
+        faults.forgot(9);
+        assert_eq!(faults.len(), 1);
+        assert_eq!(faults.retire(0, |_| false), vec![4]);
+        assert_eq!(faults.len(), 0);
+    }
+
 
     #[test]
     fn a_piece_takes_what_changed() {
