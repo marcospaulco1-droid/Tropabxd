@@ -1697,15 +1697,67 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     }
     match memory {
         // What is kept for card copies of title buffers not made yet
-        // (`crate::shadow::card_room_kept`) and for the render targets a
+        // (`crate::shadow::card_room_kept`), for the arenas of title memory
+        // by address the title's rays read not made yet
+        // (`crate::shadow::arena_room_kept`) and for the render targets a
         // world makes in its first frame ([`targets_room_kept`]) counts as
         // used.
         Some([budget, used, ..]) => {
-            used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept()
-                < budget / 100 * room_percent()
+            let credited = used.saturating_sub(crate::pool::texture_room())
+                + crate::shadow::card_room_kept()
+                + crate::shadow::arena_room_kept()
+                + targets_room_kept()
+                < budget / 100 * room_percent();
+            // The card's memory in use as the system counts it. The room
+            // above takes what lies free in texture blocks for room, which it
+            // is only for a texture that fits a hole: past its budget the
+            // system moves the card's memory into the PC's. Measured here
+            // (runs 20261128-193842 and -214018 of 2026-11-28, RTX 5070 Ti,
+            // budgets of 14,732 and 14,758 MB): 15,878 and 16,091 MB in use,
+            // 67 card copies of title buffers turned down, the title's trace
+            // dispatches at 0.5-2 s. So no room either while what is in use is
+            // within [`REAL_MARGIN`] of the budget (foxhound measured the same
+            // on an RTX 4070 SUPER, 11,330 to 11,380 MB in use of 11,013, runs
+            // ending in device hangs).
+            if !room_by_use(credited, budget, used) {
+                let n = ROOM_REAL[0].fetch_add(1, Relaxed) + 1;
+                if n == 1 || n.is_multiple_of(20_000) {
+                    tracing::info!(
+                        times = n,
+                        in_use_mb = used >> 20,
+                        budget_mb = budget >> 20,
+                        free_in_blocks_mb = crate::pool::texture_room() >> 20,
+                        "no room for a texture: the card's memory in use is within 256 MB of its budget, whatever lies free in texture blocks"
+                    );
+                }
+                return false;
+            }
+            credited
         }
         None => filled < WITHOUT_BUDGET,
     }
+}
+
+/// How near its budget the card's memory in use may come before [`room`]
+/// says there is no room for a texture: the most a frame's render targets and
+/// the driver's own work take on top of what is made at a moment.
+#[cfg(windows)]
+const REAL_MARGIN: u64 = 256 << 20;
+
+/// Since the start: askings of [`room`] that found room by what is kept and
+/// the free space in texture blocks, with the card's memory in use at its
+/// budget.
+#[cfg(windows)]
+static ROOM_REAL: [std::sync::atomic::AtomicU64; 1] = [const { std::sync::atomic::AtomicU64::new(0) }; 1];
+
+/// Whether [`room`] says there is room for a texture by the card's memory in
+/// use `used` against its `budget`, when the rest says there is (`credited`).
+/// The floor above ([`texture_floor_bytes`]) has let the first copies in
+/// whatever the card holds; past it a copy is made only while what is in use
+/// is [`REAL_MARGIN`] short of the budget.
+#[cfg(windows)]
+fn room_by_use(credited: bool, budget: u64, used: u64) -> bool {
+    credited && used.saturating_add(REAL_MARGIN) <= budget
 }
 
 /// The bytes of the card's memory the texture queue leaves free for
@@ -4549,6 +4601,28 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(texture_floor_bytes(Some(32 * GIB)), 2 * GIB);
     }
 
+
+    /// A texture is made only while the card's memory in use keeps
+    /// [`REAL_MARGIN`] short of its budget, whatever the rest says, and never
+    /// without the rest's word.
+    #[test]
+    fn no_room_for_a_texture_within_the_margin_of_the_card_s_budget() {
+        const MIB: u64 = 1 << 20;
+        let budget = 14_621 * MIB;
+        let margin = 256 * MIB;
+        // Run 20261128-214800 stood here: no room.
+        assert!(!room_by_use(true, budget, 14_695 * MIB));
+        assert!(!room_by_use(true, budget, budget));
+        assert!(!room_by_use(true, budget, budget.saturating_add(400 * MIB)));
+        // Exactly the margin short: room, one byte nearer: none.
+        assert!(room_by_use(true, budget, budget - margin));
+        assert!(!room_by_use(true, budget, budget - margin + 1));
+        // The rest says no: no room however free the card is.
+        assert!(!room_by_use(false, budget, 0));
+        assert!(room_by_use(true, budget, 0));
+        // A budget the card does not tell (0) leaves no room past the floor.
+        assert!(!room_by_use(true, 0, 0));
+    }
     /// A placed texture viewed from a later level has a host copy of that
     /// and the smaller levels; a view from an earlier one gets another.
     #[cfg(windows)]
