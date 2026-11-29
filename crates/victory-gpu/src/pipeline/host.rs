@@ -724,6 +724,7 @@ impl HostPipeline {
                 }
             };
             tracing::info!(?shaders, "host pipeline");
+            budget_watch(host, || format!("{shaders:?}"));
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
                 compute: true,
@@ -809,6 +810,7 @@ impl HostPipeline {
                 }
             };
             tracing::info!(?shaders, "host mesh pipeline");
+            budget_watch(host, || format!("{shaders:?}"));
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
                 compute: false,
@@ -926,6 +928,7 @@ impl HostPipeline {
             }
         };
         tracing::info!(?shaders, "host pipeline");
+        budget_watch(host, || format!("{shaders:?}"));
         crate::host::name(&pso, || format!("{shaders:?}"));
         tracing::debug!(
             ?shaders,
@@ -1409,6 +1412,28 @@ fn root_signature_in(
         return Ok((entry.root.clone(), entry.blob.clone()));
     }
     Ok((root, blob))
+}
+
+/// Diagnostic (`VICTORY_PSO_BUDGET_WATCH=1`, best with
+/// `VICTORY_PIPELINE_WORKERS=1`): logs any >= 64 MB drop in the card's VRAM
+/// budget immediately after a host pipeline is created.
+fn budget_watch(host: &crate::host::Host, what: impl FnOnce() -> String) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if !crate::asked_for!("VICTORY_PSO_BUDGET_WATCH") {
+        return;
+    }
+    let Some([[budget, used, ..], _]) = host.video_memory_groups() else { return };
+    let last = LAST.swap(budget, Ordering::Relaxed);
+    if last != 0 && last >= budget + (64 << 20) {
+        tracing::warn!(
+            fell_mb = (last - budget) >> 20,
+            budget_mb = budget >> 20,
+            used_mb = used >> 20,
+            pipeline = what(),
+            "PSO BUDGET WATCH: the card's budget fell right after this pipeline was made"
+        );
+    }
 }
 
 #[cfg(test)]
