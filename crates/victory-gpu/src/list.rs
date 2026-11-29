@@ -240,6 +240,13 @@ static IDLE: std::sync::Mutex<(Vec<Idle>, u64)> = std::sync::Mutex::new((Vec::ne
 #[cfg(windows)]
 const IDLE_MOST: (usize, u64) = (512, 256 << 20);
 
+/// The same while the card's memory in use is past four fifths of its
+/// budget ([`idle_most`]): the lists of about one heavy frame, so that one
+/// landing of several flights does not make every list anew (128 were the
+/// least that cost nothing in the opening, when 512 were not enough).
+#[cfg(windows)]
+const IDLE_TIGHT: usize = 128;
+
 /// Whether host lists that have run are used again (on by default;
 /// `VICTORY_LIST_POOL=0`: each is made new and thrown away, as before).
 #[cfg(windows)]
@@ -279,7 +286,8 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         // The descriptor slots and the upload memory its commands named.
         drop(_state);
         drop(_uploads);
-        if !ran.contains(&i) || IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= IDLE_MOST.0 {
+        let most = idle_most();
+        if !ran.contains(&i) || IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= most {
             continue;
         }
         // As the title's reset does: what the list kept for its commands
@@ -287,11 +295,42 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         host.reset();
         let bytes = host.scratch_kept();
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
+        // (Fewer kept since: those past the most go now, with their allocators.)
+        while idle.0.len() > most {
+            let Idle(_, kept) = idle.0.pop().unwrap();
+            idle.1 -= kept;
+        }
+        if idle.0.len() < most && idle.1 + bytes <= IDLE_MOST.1 {
             idle.0.push(Idle(host, bytes));
             idle.1 += bytes;
         }
     }
+}
+
+/// The most host lists kept idle now: [`IDLE_MOST`], and [`IDLE_TIGHT`] while
+/// the card's memory in use is past four fifths of its budget (asked of the
+/// system at most once a second). An idle list keeps its two command
+/// allocators, and those the most any list of theirs recorded. Measured on
+/// the same build of 2026-11-29: with no list kept (`VICTORY_LIST_POOL=0`,
+/// run 084426) the card ended with 2,446 MB in use other than textures,
+/// arenas, card copies and host targets; with the pool (run 083039),
+/// 4,157 MB: the idle lists held about 1.7 GB of the card's memory.
+#[cfg(windows)]
+fn idle_most() -> usize {
+    // The second of the last asking, counted from 1, and whether it was tight.
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let second = crate::host::now_ms() / 1000 + 1;
+    let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    let tight = if last >> 1 == second {
+        last & 1 != 0
+    } else {
+        let tight = crate::host::host()
+            .and_then(|h| h.video_memory())
+            .is_some_and(|[budget, used, ..]| u128::from(used) * 5 > u128::from(budget) * 4);
+        LAST.store((second << 1) | u64::from(tight), std::sync::atomic::Ordering::Relaxed);
+        tight
+    };
+    if tight { IDLE_TIGHT } else { IDLE_MOST.0 }
 }
 
 /// A wait for a memory value recorded into list `this`, with waits cut

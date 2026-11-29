@@ -311,6 +311,14 @@ pub(crate) fn card_room_kept() -> u64 {
     card_limits().1.min(SEEN).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed))
 }
 
+/// For the memory line (`crate::copystat`): the bytes the arenas of title
+/// memory by address take on the card, and those of the card's copies of
+/// title buffers (both in MiB).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn card_uses_mib() -> (u64, u64) {
+    (ARENA_BYTES[0].load(Ordering::Relaxed) >> 20, CARD_BYTES[0].load(Ordering::Relaxed) >> 20)
+}
+
 /// The copies in the card's memory.
 static CARDED: Mutex<Vec<std::sync::Weak<Shadow>>> = Mutex::new(Vec::new());
 

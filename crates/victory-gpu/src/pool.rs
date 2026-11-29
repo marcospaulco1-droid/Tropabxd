@@ -362,10 +362,16 @@ pub(crate) fn texture_room() -> u64 {
     (lock(&TEXTURES).blocks() as u64 * BLOCK).saturating_sub(HELD.load(Ordering::Relaxed))
 }
 
-/// For the memory line: blocks of textures and of staging buffers, in MiB.
+/// For the memory line: blocks of textures, the bytes of them no texture
+/// holds, and blocks of staging buffers, in MiB.
 #[cfg(feature = "diagnostics")]
-pub(crate) fn memory() -> [u64; 2] {
-    [lock(&TEXTURES).blocks() as u64 * (BLOCK >> 20), lock(&STAGING).blocks() as u64 * (BLOCK >> 20)]
+pub(crate) fn memory() -> [u64; 3] {
+    let textures = lock(&TEXTURES);
+    [
+        textures.blocks() as u64 * (BLOCK >> 20),
+        (textures.blocks() as u64 * BLOCK).saturating_sub(HELD.load(Ordering::Relaxed)) >> 20,
+        lock(&STAGING).blocks() as u64 * (BLOCK >> 20),
+    ]
 }
 
 /// Part of a block of mapped upload memory, back in the pool when dropped.
@@ -478,15 +484,29 @@ fn made_now(texture: &ID3D12Resource) {
     recent.push_back((texture.as_raw() as usize, now));
 }
 
+/// The key a texture cut from a block holds its [`Reclaim`] under.
+const PIECE: GUID = GUID::from_u128(0x6f0e2f0c_5a59_4b1e_9a3f_7f4d2c9be713);
+
+/// Whether `texture` was cut from a block ([`texture`]): it holds the object
+/// that gives its piece back ([`give_back_with`]). One made as an allocation
+/// of its own does not, and takes no aliasing barrier: a committed resource
+/// cannot be aliased, and the card refuses the list that says so (run
+/// 20261129-074953, the debug layer's message 528).
+pub(crate) fn holds(texture: &ID3D12Resource) -> bool {
+    let mut size = 0u32;
+    // SAFETY: a live texture; only the size of what it holds under the key
+    // is asked for (nothing is read), which fails when it holds nothing.
+    unsafe { texture.GetPrivateData(&PIECE, &mut size, None).is_ok() }
+}
+
 /// Makes `texture` give `piece` back when the last reference to it goes.
 fn give_back_with(texture: &ID3D12Resource, piece: Piece) {
-    const KEY: GUID = GUID::from_u128(0x6f0e2f0c_5a59_4b1e_9a3f_7f4d2c9be713);
     let made = Box::into_raw(Box::new(Reclaim { methods: &RECLAIM.0, references: AtomicU32::new(1), piece }));
     // SAFETY: a COM object of ours with one reference, which this takes and
     // drops at the end; the texture takes its own.
     unsafe {
         let object = IUnknown::from_raw(made.cast());
-        if texture.SetPrivateDataInterface(&KEY, &object).is_err() {
+        if texture.SetPrivateDataInterface(&PIECE, &object).is_err() {
             // Never given back: the piece stays taken, nothing is reused
             // under a texture that may be alive.
             std::mem::forget(object);

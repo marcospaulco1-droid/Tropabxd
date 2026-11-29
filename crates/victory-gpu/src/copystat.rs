@@ -794,10 +794,30 @@ fn log_memory() {
         mb(card[3]),
     );
     {
-        let [textures, staging] = crate::pool::memory();
-        tracing::info!("memory in blocks (VICTORY_TEXTURE_POOL=0 turns them off): {textures} MB of textures, {staging} MB of their staging buffers");
+        let [textures, free, staging] = crate::pool::memory();
+        tracing::info!(
+            "memory in blocks (VICTORY_TEXTURE_POOL=0 turns them off): {textures} MB of textures, {free} MB of them free, {staging} MB of their staging buffers"
+        );
     }
     let targets = crate::resource::targets_census();
+    {
+        // What the card holds, by use: what is ours and named here, and what
+        // is left of what the system says is in use (the driver's, the
+        // pipelines', the heaps of descriptors, and whatever else). Until
+        // this line nothing said what that was: run 20261128-235259 ended
+        // with 15,902 MB in use, about 10 GB of it named.
+        let [blocks, free, _] = crate::pool::memory();
+        let (arenas, carded) = crate::shadow::card_uses_mib();
+        let rendered = targets[1] >> 20;
+        // The heaps texture levels are given from, and the tiles given of them.
+        let (heaps, given) = (crate::tiles::pool_bytes() >> 20, crate::tiles::given_total() >> 20);
+        let named = blocks + arenas + carded + rendered + heaps;
+        let in_use = card[1] >> 20;
+        tracing::info!(
+            "memory of the card by use: {blocks} MB in blocks of textures ({free} MB of them free), {heaps} MB in heaps of texture levels given on demand ({given} MB of their tiles given), {arenas} MB in the arenas title memory by address is taken to, {carded} MB in the card's copies of title buffers, {rendered} MB in host textures the host renders to or writes; {in_use} MB in use in all, {} MB of it other than these",
+            in_use.saturating_sub(named)
+        );
+    }
     tracing::info!(
         "host copies the sweep never lets go: {} the host renders to or writes {:.0} MB ({} of them placed {:.0} MB);          of them {} have title memory that is not mapped now {:.0} MB, {} were not used for 30 s and are held by no          list and no slot {:.0} MB, {} are both {:.0} MB; and {} copies of textures the title fills that the host          copied into {:.0} MB",
         targets[0],
