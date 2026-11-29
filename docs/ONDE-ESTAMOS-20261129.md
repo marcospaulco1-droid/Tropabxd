@@ -51,3 +51,19 @@ Estado do objetivo: **na~o alcançado**. Hoje: 23–28 fps com RT na cutscene, e
 3. **A queda aos ~215 s** (ponteiro nulo no ti'tulo): procurar no diag o que vem antes; se for do RT (builder/estrutura compactada), os candidatos esta~o na lista `docs/refs/nvidia-fork/port-list-20261129.md`.
 4. **Da CoolFox para o fork**: `VICTORY_MEMORY_SYNC_SELECTIVE`; as formas wave64 do builder; o que o tradutor da CoolFox faz pelos 196 shaders que o fork recusa.
 5. **60 fps**: so' vale abaixo de 33 ms por quadro. Hoje o quadro limpo e' 36–46 ms na cutscene. Depois dos itens 1–3, medir o regime esta'vel (janela de 900 s) para saber a dista^ncia real. A trava de 30 fps do ti'tulo o fork ja' tira (`VICTORY_TITLE_FPS`).
+
+
+## ATUALIZAÇÃO 12:35 — por que ainda carrega durante (medido na run 120737 e no PC)
+- **CPU a 97% (mediana) e 100% (pico) durante o carregamento** (`sys.csv`): o perfil do fork compila pipelines com
+  **12 workers** (`VICTORY_PIPELINE_WORKERS=12`, para PCs com mais de 16 GB de RAM) num CPU de 6 nu'cleos, por cima das
+  threads do jogo. O fork usa 4 workers em PCs de 16 GB.
+- **RAM**: o processo chega a 33 GB; livre cai para 5,8 GB; o log do fork: "6.360 MB livres, **4.616 MB de commit
+  restantes**". Medido a`s 12:30 com o jogo aberto: commit livre **6,3 GB de 77,4 GB**; pagefile `C:\pagefile.sys`
+  com 14.686 MB (pico de uso 8,9 GB). Compilac,a~o em jogo e' o pico ("compile memory" e' o nome da linha).
+- As 4 paradas de abertura da 120737: 1,3 s (9 shaders traduzidos + 7 PSOs), 7,4 s e 6,9 s (log quase mudo: espera,
+  provavelmente compiloc,a~o de um pipeline lento e/ou memo'ria), 6,5 s (24 PSOs).
+- **Candidato a' queda aos 215 s**: esgotamento de commit (alloc,a'o devolve nulo; o ti'tulo leu ponteiro nulo).
+
+DECISO~ES QUE SA'O DO JOGADOR (na~o apliquei nada): (a) aumentar o arquivo de paginação (ex.: 32-48 GB em C:, ou
+gerenciado pelo sistema em todas as unidades) - custo: espac,o em disco; (b) rodar o aquecimento TOTAL de pipelines
+(88.571; ~1 hora de CPU, com o jogo fechado) para nunca compilar em jogo.
