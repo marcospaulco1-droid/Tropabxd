@@ -1610,3 +1610,14 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - PANORAMA 30/11 07:00: escritorio 24 fps na familia C8; C9 (imagem completa) 12,9 com DLSS; C6 16,4 nativa.
   As 60 com RT completo exigem as duas frentes de codigo acima - switch nenhum resta por testar com evidencia
   (H14d, H17, H20, H21 fecharam a lista).
+
+## H22/H23 - CONFIRMADAS 20261130 07:15 (runs 070203 e 070815): O CONJUNTO COMPLETO DE CPU DA C8
+- H22 (FRONT_SIFT+FLUSH_SIFT): escritorio 24,0 (mantem), barco 14,3 (+0,6), mediana 14,3.
+- H23 (+ GUARDS_SHARD, SWEEP_ASYNC, LIST_VIEWS_KEEP, SWEEP_ASIDE - o conjunto completo do PR #3102 e dos
+  portos #1925): ESCRITORIO 27,3 FPS (recorde da familia; quadro 37 ms, preparo 27, GPU 0,3), barco 7,7
+  (cena em ponto pesado/variante; quadro 131 ms com GPU so 7,5 - espera fora dos contadores, cenas diferem).
+- ADOPTADO no ambiente da nvidiafork6: PAGE_STAMPS, LAZY_READS, FRONT_SIFT, FLUSH_SIFT, GUARDS_SHARD,
+  SWEEP_ASYNC, LIST_VIEWS_KEEP, SWEEP_ASIDE (todos os 1).
+- ONDE OS 60 FICARAM: escritorio 27,3 com preparo 27 ms - o resto do caminho para 60 e as duas frentes de
+  codigo (bit de sujeira ja otimizado pelo PAGE_STAMPS; repartir o preparo por threads, item 1 do What is
+  next do fork, sem implementacao em nenhum lugar). DLSS quality no barco segue a resposta da GPU (14,3).
