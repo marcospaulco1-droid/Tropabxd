@@ -7646,6 +7646,25 @@ impl Host {
                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                                 ));
                             }
+                        } else if own.is_none()
+                            && before.is_none()
+                            && (!ranges.is_empty() || looks.as_ref().is_some_and(|l| l.hold(shadow)))
+                        {
+                            // (0x80070057, second class: without the sends' own
+                            // list, the staging copies and the up-check's looks
+                            // leave the buffer in COPY_DEST; the title's binds
+                            // of the same call read it by root SRV. Back to
+                            // COMMON, like the sends do; hashed ones above keep
+                            // their read transition.)
+                            let raw = shadow.buffer.as_raw();
+                            if !transitioned.contains(&raw) {
+                                transitioned.push(raw);
+                                sent.push(transition(
+                                    &shadow.buffer,
+                                    D3D12_RESOURCE_STATE_COPY_DEST,
+                                    D3D12_RESOURCE_STATE_COMMON,
+                                ));
+                            }
                         }
                     }
                     if !sent.is_empty() {
