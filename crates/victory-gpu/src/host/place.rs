@@ -744,6 +744,10 @@ impl HostList {
             }
             wait_for_all(host, self);
             self.list.CopyBufferRegion(&cbv_buf, at, &from.buffer, from.offset(src as u64), len as u64);
+            // (The read left `from.buffer` in COPY_SOURCE; a later copy
+            // writing it in the same list was invalid - 377 in the census
+            // run of 13:35. Back to COMMON, like the other place paths.)
+            crate::barstat::rb(&self.list, &[transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
             crate::barstat::rb(&self.list, &[transition(
                 &cbv_buf,
                 D3D12_RESOURCE_STATE_COPY_DEST,
