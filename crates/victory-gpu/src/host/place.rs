@@ -606,6 +606,10 @@ impl HostList {
                             }
                         } else {
                             crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                            // (The same buffer, left in COPY_SOURCE by its own
+                            // read: the write needs COPY_DEST - the narrow
+                            // path's `mid` barriers.)
+                            crate::barstat::rb(&self.list, &[transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
                             wait_for_all(host, &self.list);
                         }
                         self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
@@ -650,7 +654,31 @@ impl HostList {
             }
         } else {
             // SAFETY: an open list.
-            unsafe { wait_for_all(host, &self.list) };
+            unsafe {
+                // (0x80070057, the census of the debug layer: the classic
+                // path left the placed copy in COPY_DEST - promoted from
+                // COMMON by the copy - and the read source in COPY_SOURCE.
+                // The title's binds of the same list read the copy by root
+                // SRV (14,818 in the run of 12:11) and the next placed
+                // copies read it as a source (30,926), both invalid
+                // mid-batch; the narrow path already returns both sides to
+                // COMMON. Later binds and copies re-promote them.)
+                wait_for_all(host, &self.list);
+                if let Some(from) = &own
+                    && from.buffer.as_raw() != to.buffer.as_raw()
+                {
+                    crate::barstat::rb(&self.list, &[transition(
+                        &from.buffer,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_COMMON,
+                    )]);
+                }
+                crate::barstat::rb(&self.list, &[transition(
+                    &to.buffer,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_COMMON,
+                )]);
+            }
         }
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(len as u64, Ordering::Relaxed);
@@ -811,6 +839,9 @@ impl HostList {
                 wait_for_all(host, &self.list);
                 self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
                 crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                // (Same war return the narrow path makes: a later write to
+                // the source in the same list is invalid in COPY_SOURCE.)
+                crate::barstat::rb(&self.list, &[transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
                 wait_for_all(host, &self.list);
             }
         }
