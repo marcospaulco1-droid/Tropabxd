@@ -1647,3 +1647,13 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - CONCLUSAO HONESTA DOS 60: o melhor numero nativo conhecido no ecossistema e ~18 fps (autor do fork, 5090).
   O nosso jogavel com imagem COMPLETA: DLSS quality + FG 2x (perfil salvo do jogador) = ~25-28 apresentados.
   A fila de codigo continua: item 5 do audit (resumos por lista) e o gather (relato pronto para colar).
+
+## C10 - ESTAVEL COM O CONSERTO DA LINHA DA VRAM 20261130 08:00 (runs 074941 nativa e 075628 com DLSS)
+- C10 (nvidiafork9 = C8 + 4 commits do #1944: sem primeira subida acima do orcamento [A QUEBRA 0x80070057],
+  RESIDENCY_PRIORITY para render targets, locks do refresh hot path, ask_once, copias pequenas paralelas):
+  NATIVA: 255 s, mediana 15,2 fps (a melhor sem DLSS), ZERO 0x80070057, escritorio 23,9. COM DLSS quality:
+  mediana 12,3 (cena em outro ponto; C9+DLSS foi 12,9 - dentro da variancia).
+- LEITURA: o conserto da linha da VRAM fecha a classe de queda das sessoes longas no nosso PC. Escritorio
+  23,9 vs H23 27,3: variacao entre runs (a nota do proprio fork: lancamentos derivam +/-10 por cento numa
+  sessao); repitir para decidir adocao formal da C10 como base. O resto do #1944 (f37bf0997/5c604fec1/
+  abf4fe079) fica na arvore para a proxima bateria.
