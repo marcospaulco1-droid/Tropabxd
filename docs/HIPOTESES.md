@@ -1502,3 +1502,20 @@ FALTA: aquecimento total da C3 (85 mil, ~35 min) e as runs.
 - CONserto real por portar: PR #1944 do fork (8 GB: sem first uploads acima do orcamento, render targets residentes
   primeiro) ou #2493 (nivel pequeno quando a placa enche). Enquanto isso, mitigacao possivel: baixar
   VICTORY_TEXTURE_ROOM_PERCENT (86 no perfil) para deixar mais sala - a testar.
+
+## C8 (nvidiafork6 = C6 + PR #3102) - MERGE PRONTO, TRAVOU NA INICIALIZACAO 20261129 22:53 (run 224754)
+- Merge de 144 blocos commitado (f4a7758c5; nosso lado preservado: TablePlan, heap hooks, TEXTURES_IN_PC, piso,
+  aliasing; maquinaria nova: CBV_ROOT/CBV_CARD, PAGE_STAMPS, guards em stripes, Writer de read-backs, HDR10,
+  XMA/APU acelerados). cargo check 0 erros; release build ok; chave nova pre-compilada (25.790 traduzidos, 195
+  recusas - sem regressao); biblioteca aquecida (3.088 pipelines, 615 s).
+- RUN DE VALIDACAO: o jogo NUNCA passou do quadro 3 (300 s parado, sem erro no log). Ultima atividade antes do
+  silencio: "buffers of 64 KiB made ahead (VICTORY_BUFFERS_AHEAD=4096) ... in store 3.6 s after the first title
+  buffer got its copy on the card". DEADLOCK silencioso na maquinaria nova de upload (suspeitos: BuryPool, Writer
+  de read-backs, ahead + guards em stripes).
+- PROXIMO PASSO: run curta (-MaxSeconds 90) em -Mode diag com VICTORY_LOG=debug para achar o ponto do travamento
+  (ou minidump do #3074 se o watchdog derrubar com dump); inspecionar o caminho mesclado; consertar; revalidar;
+  SO ENTAO precompilar/aquecer a chave CBV_ROOT=1 e medir o ganho.
+- Ramo nvidia-rt6 publicado no nosso GitHub. Licoes do merge: (1) o agente rodou um cargo check sem
+  CARGO_TARGET_DIR e criou uma pasta fantasma no repositorio - a guarda de assets barrou o commit (bom!); conferir
+  `git status` antes de commitar merge grande. (2) apps/ (o bin) nao estava na lista de crates do check - sempre
+  `cargo check --workspace`.
