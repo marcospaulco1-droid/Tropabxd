@@ -1746,6 +1746,17 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - O GANHO real do split mostrado pelo autor: preparo 54-58 contra 62-63 ms na maquina dele. Aqui o escritorio
   ficou na faixa (o preparo ja estava a 27 com o conjunto). O ganho cresce em cenas de envio pesado.
 
+## H34 - ABERTA 20261130 12:11 (run 20261130-121128, diag 960 s): A 2A CLASSE DO COMANDO INVALIDO VOLTA A COMMON
+- O conserto 9416caad0: as sombras que o upcheck olhou e os pares (dispatch de palavras) voltam a COMMON no
+  fim do sync list (send.rs), e o caminho de reserva own.is_none recebe a mesma volta (host.rs). O COPY_DEST
+  so vale entre as olhadas e as copias de envio, na mesma lista; hashed mantem a transicao de leitura.
+- CENSO QUE MOTIVOU (093046, pos 1o conserto): 93.221 avisos em 3 classes - (1) root SRV sobre COPY_DEST
+  5.734 (11 buffers pequenos do titulo, 0xb0-0x6000: o anel de constantes e vizinhos, no ExecuteCommandLists
+  do queue); (2) fonte de copia sobre COPY_DEST 8.202 (os MESMOS buffers, nas NOSSAS listas indiretas);
+  (3) depth-read sobre SRV 79.146 (a textura de depth 2560x1440 f39, nas listas indiretas) - frente separada.
+- CRITERIO DE ACEITE: as classes (1) e (2) caem a ~0 no censo da run; zero quebras 0x80070057.
+- Se (3) ficar, vira hipotese propria: transicao DEPTH_READ antes dos draws indiretos que usam depth.
+
 ## H33 - CONFIRMADA 20261130 11:25 (run 112331): O COMPOSITOR DE DOIS PLANOS FUNCIONA
 - O conserto df82191dd (#ifdef HDR -> #if HDR): 0 falhas de compilacao (13.674 antes), 0 quebras, escritorio
   24,6 nativo com DLSS+FG na config do bat. Piscadas do escritorio: 9 (o melhor: H26b 11, H25 41, inicio 90).

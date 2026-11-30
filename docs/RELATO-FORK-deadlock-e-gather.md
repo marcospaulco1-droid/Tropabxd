@@ -98,15 +98,18 @@ bind). Happy to test any candidate on this machine.
 ## E) Debug-layer census after the COMMON-transition fix (diag build, 340 s)
 
 With our COPY_DEST→COMMON transition in place, one debug run (`093046`, 301 s in-world, **no crash
-this time**) still logged **93,221 D3D12 warnings**. Census of the resource states named:
+this time**) still logged **93,221 D3D12 warnings, three classes**:
 
-| state | warnings |
-|---|---|
-| 0x400 COPY_DEST | 13,936 (upcheck-held shadows — by their holder's contract) |
-| other classes | ~79,000 (full text in our logs, available) |
+| class | warnings | where | resource |
+|---|---|---|---|
+| root SRV over COPY_DEST | 5,734 | one title list | 11 small title buffers (0xb0-0x6000: the constants ring and friends), validated at `ExecuteCommandLists` |
+| copy source over COPY_DEST | 8,202 | **our indirect lists** ("victory host list N (debug layer indirect)") | the SAME 11 buffers |
+| depth-read over SRV (0xC0) | 79,146 | our indirect lists, `Draw` | one texture, `texture 2560x1440 f39 flags 0x2` (the depth target), tracked as pixel+non-pixel SRV |
 
-The crash did not reproduce in this run (probabilistic; 112-233 s in the four earlier crashes).
-The remaining COPY_DEST population is the one `upcheck::record` holds by contract; the draws that
-bind those buffers as root SRVs while held are still invalid mid-batch. If the holder's contract
-requires COPY_DEST, the draws reading those buffers in the same batch need either the read
-transition after upcheck finishes with them, or their own barrier at bind time.
+Classes 1 and 2 are one population: buffers left in COPY_DEST by the sync list of the same
+`ExecuteCommandLists` call. Our second fix (returning upcheck-held shadows and the pairs'
+UAV leftovers to COMMON at the end of `send.rs::record`, plus the same in the `own.is_none()`
+staging path) targets exactly them; a follow-up census run validates.
+Class 3 looks separate: the indirect replay's draws expect the depth target in DEPTH_READ while
+it is tracked in SRV states — possibly the present/monitor read of the depth target leaving it in
+SRV, or the indirect lists never re-transitioning it. Full text of all classes is in our logs.
