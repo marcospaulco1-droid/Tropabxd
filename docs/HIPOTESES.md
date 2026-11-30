@@ -1838,6 +1838,43 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   da H44. Perfil notado: o launcher novo do fork deixa POOL_SMALL e LEVELS_ON_DEMAND ligados, mas as notas do
   `victory play` de 28/11 dizem "com eles, arvores piscavam" - a C12 entra com os dois em 0.
 
+## H44 - A C12 COM NUMERO (run 20261130-154426, 264 s de mundo, zero falhas, fila de PSOs em 0)
+- Mediana 15,8 nativo; por cena: escritorio 22,7 (C11: 24,2), 2-4 mil draws 14,2 (C11: 17,5). Imagem equivalente
+  (rostos, palmeiras, mangue). 85 shaders compilados durante o jogo (primeira run) - parte e' ruido.
+
+## H45 - O MAR (observacao do jogador na H44: "azul escuro, acho que sem RT") - run 20261130-155237
+- RT ESTAVA LIGADO na H44 (BVH_BUILDER=1, ACTIVATE_RAYS=1, hooks do builder, "the ray-tracing structure
+  builder runs" no log). A causa era PADRAO NOVO DO MAIN: dc76e3f23 "leave out water light by default on
+  32-lane wave hosts" - os dois programas da luz volumetrica da agua fora, sem nenhum -Switch mostrar
+  (na C11 o padrao era ligado: 6 ligacoes dos programas no log da H42; na H44, 2).
+- Com VICTORY_WATER_LIGHT=1: mar turquesa claro (gravacao, quadro 674). Zero falhas. CUSTO: mediana 12,4.
+- LIXAO DE METODOLOGIA (regra 29): diff de variaveis nao ve padrao que virou -> tools\defaults_audit.py, que
+  rodado no intervalo adotado acha exatamente o dc76e3f23 e mais 5 padroes com decisao pendente.
+
+## O MAPA TERMO A TERMO (medianas das linhas de fps no mundo; agua = luz da agua)
+  arvore                    fps   quadro  preparo(copias)  GPU    volta   resto
+  C11 H42 (agua on)         17,4   57,5    31,8 (15,7)      0,6    3,9     19,0
+  C12 H44 (agua off)        16,1   61,9    31,3 (13,6)      1,7   11,9     18,5
+  C12 H45 (agua on)         12,4   80,7    27,3 (11,9)      1,5   28,8     19,4
+- A REGRESSAO C12 x C11 NAO e' CPU (o preparo ate melhorou) nem "a luz da agua em si": e' a COPIA DE VOLTA
+  (o que os shaders escrevem voltando a memoria do titulo): 3,9 -> 11,9 -> 28,8 ms. Na C11 o "Writer de
+  read-backs" do #3102 e o WC_NO_BACK antigo mantinham as escritas na placa; no main novo o WC_NO_BACK
+  mudou de sentido (44c473be93 "write-combined floor in bytes, with shared ranges still copied back").
+
+## H46 - SEM OS 4 SWITCHES DE MEMORIA DO SISTEMA (run 20261130-155902, agua on, zero falhas)
+- CARD_ALL=0, TEXTURE_SOFT_MB=0, CARD_CPU_FILE=0, LAZY_COMPARE_MB=0: a copia de volta cai (28,8 -> 8,0) e o
+  custo MUDA DE BOLSO: espera de GPU ~50 ms em todas as faixas (escritorio 18,0; 2-4 mil 13,9; 4 mil+ 15,1).
+  Mesmo total (~55-72 ms): a luz da agua custa ~20-30 ms de GPU por quadro nesta arvore, de um jeito ou de
+  outro. Os 4 switches ficam fora do ambiente da C12 (na placa de 16 GB com RT, por texto na VRAM pesa).
+- FRENTE: o esquema de classes de copia de volta do main (VICTORY_UNIFIED_BACK, WC_PIECES, WC_NO_BACK_PC;
+  o autor ligou em v2026.11.30.01 e desligou por "faces and hair pulled to a point", #4028 #4055) - aqui a
+  medicao e' outra: e' o que separa a C12 da C11 com a luz da agua.
+
+## H47 - EM VOO: RAY TRACING POR HARDWARE (VICTORY_HW_RT=1, run de aquecimento)
+- DXR 1.1 no lugar da caminhada de BVH em compute (serie hwrt do main, #3706). Criterio: nao perder a GPU,
+  espera de GPU abaixo dos ~50 ms da H46, zero quebras, imagem do barco sem defeito novo. Chave de tradutor
+  muda: PSOs do RT feitos no jogo nesta primeira run; a segunda e' que conta.
+
 ## H33 - CONFIRMADA 20261130 11:25 (run 112331): O COMPOSITOR DE DOIS PLANOS FUNCIONA
 - O conserto df82191dd (#ifdef HDR -> #if HDR): 0 falhas de compilacao (13.674 antes), 0 quebras, escritorio
   24,6 nativo com DLSS+FG na config do bat. Piscadas do escritorio: 9 (o melhor: H26b 11, H25 41, inicio 90).

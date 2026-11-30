@@ -8,8 +8,12 @@ Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RT
 
 ## Protocolo de sessão (nesta ordem, sempre)
 
-1. **Repositórios primeiro.** Rodar `upstream.ps1` (fetch dos remotes + issues/PRs) e ler
-   `docs\UPSTREAM.md`: a tabela "nossos draws descartados por motivo x commits" e os marcados **NOVO**.
+1. **Repositórios primeiro.** Rodar `upstream.ps1 -BaseRef <ramo da árvore em trabalho>` (fetch dos remotes +
+   issues/PRs) e ler `docs\UPSTREAM.md`: a tabela "nossos draws descartados por motivo x commits" e os marcados
+   **NOVO**. O fork da NVIDIA é o remote `nvidia-fork` do repo `VIctory` desde 30/11 (main + cabeças de todos os
+   PRs em `nvidia-fork/pr-*`): antes disso o `fetch --all` não o buscava e 314 commits do main passaram um dia
+   sem ser vistos. Sem `-BaseRef`, o relatório conta o que falta em relação à CoolFox (base antiga), não à nossa
+   árvore. Antes de montar árvore nova: `python tools\defaults_audit.py <base>..<head>` (regra 29).
 2. Ler `docs\STATE.md` (gerado: árvores, cobertura offline, TDR, últimas runs, análise da última run).
 3. Ler `docs\HIPOTESES.md` (fila do que testar, com comando e critério de aceite).
 4. Analisar o log da última run antes de mudar qualquer coisa: `runs\<run>\analysis.txt`.
@@ -190,6 +194,34 @@ As marcadas **[guarda]** são conferidas pelo `pipeline.ps1`, que recusa a run s
     que aquele contador é o defeito visível. Dois cuidados medidos no mesmo dia: runs no mesmo
     número de quadro não estão no mesmo ponto da cena (o progresso não é determinístico) — comparar
     pelo momento (legenda/ângulo); e uma captura limpa não prova conserto se a vizinha tem o defeito.
+
+28. **Árvore nova do fork = main novo + cherry-picks, nunca o merge da nossa linha inteira.** Medido em 30/11
+    (C12): o merge de `local/nvidia-rt9` no main 84bd61e2c deu 24 arquivos e 127 blocos de conflito, e 52 erros
+    de compilação — peças do PR #3102 penduradas no `host.rs`/`watch.rs` antigos; cada conserto puxava outro.
+    Os cherry-picks um a um (36 commits: hotfix final de 29/11, PRs, nossos consertos) deram 21 limpos e 15
+    com conflito local, resolvidos em uma hora. Do merge fica a lição: o que depende de `host.rs`/`watch.rs`
+    de outra linha (o #3102 do lado do host) não se costura — ou entra como candidato próprio, ou fica fora.
+    Ferramentas: `tools\conflicts.py <arquivo>` (lê os blocos) e `tools\resolve.py <arquivo> <arquivo>
+    --ours-para|--theirs-para|--ambos-para|--manter-para <n,n>` (resolve por número do bloco; recusa bloco
+    sem regra e não grava nada pela metade). `--ambos` em bloco de testes/funções corta uma função no meio:
+    conferir os delimitadores depois (`cargo check` acha).
+
+29. **Padrão que virou no código não aparece no diff de variáveis.** Medido em 30/11 (H44): o ambiente da C12
+    saiu do launcher do fork, variável por variável igual — e o mar veio azul escuro. A luz volumétrica da água
+    na C11 era ligada por padrão; o main novo a deixa de fora em placas de onda de 32 lanes
+    (`dc76e3f23`, `VICTORY_WATER_LIGHT`), e nenhum `-Switch` mostra isso. Regras: (a) antes de montar o
+    ambiente de uma árvore nova, `python tools\defaults_audit.py <base-anterior>..<head-novo>` e **um
+    decidir por linha** (ligar, desligar, ou hipótese para medir) — o jogador quer tudo ligado: padrão
+    desligado entra como hipótese de medição, nunca como silêncio; (b) a primeira run de imagem da árvore
+    nova se compara com a gravação da árvore anterior **no mesmo plano** (praia, mar, margem do barco,
+    escritório), não só pelo fps; (c) o jogador vê na tela o que a folha de contatos esconde — a observação
+    dele ("o mar ficou escuro") vale como captura.
+
+30. **Árvore nova só mede depois de quente.** Tradução nova = chave nova = biblioteca de PSOs fria: a H43
+    (primeira run da C12) fez 0,2 fps com fila de PSOs em 994 — sem defeito nenhum. Ordem: pré-compilar
+    (`-WarmOnly`: 0 recusas), copiar o livro do cache da árvore anterior (`known-*.bin`, `early/slow-pipelines.txt`,
+    `static-samplers.txt`), aquecer offline a lista da abertura (`tools\warm_fork.ps1 -Again`), uma run de
+    aquecimento, e só então a run que conta.
 
 ## Fontes externas
 
