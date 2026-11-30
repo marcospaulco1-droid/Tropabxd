@@ -1571,3 +1571,22 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - FILA: (1) custo do GS: vigiar/portar o PR #2220 (formas Wave32 - a nossa carta e' de 32 lanes; o GS do #2801
   emite wave64); (2) portar #1944 (fim do estouro da linha da VRAM em sessoes longas); (3) reportar ao fork o
   conserto do deadlock da C8 (regra 24, com numeros); (4) A/B do piso no barco.
+
+## H19/H19b - ONDE VAI O CUSTO DA IMAGEM COMPLETA 20261130 06:40 (timing por comando em diag, C9 061317 vs C6 063301)
+- Timing por comando (VICTORY_GPU_TIMING=1, regra 6) nos dois lados, mesma janela de cena:
+  | compute do titulo | C6 sem GS | C9 com GS |
+  |---|---|---|
+  | indirect_light_probes:CS_IrradianceCache_GatherVBuffer_WithFar | 62 | **283** |
+  | indirect_diffuse:CS_ScreenProbes_TraceRays_RayBinning | 117 | 127 |
+  | indirect_light_probes:CS_Primary_GatherVBuffer_WithFar | 48 | 44 |
+  | sr_tracing:CS_RaytraceVBuffer_RayBinning | 18 | 38 |
+- A CADEIA: os geometry shaders entram no BVH do titulo -> a COLETA DE SONDA DE LUZ (irradiance cache) varre
+  mais geometria -> 4,5x. O vilao NAO e o estagio GS em si (os meshes amostrados custam 1-2 ms). Os valores
+  absolutos sao inflados pela sincronizacao do timing; a ordem e o salto sao o que valem.
+- NAO EXISTE switch para a coleta (so VICTORY_PROBE_NEUTRAL, que troca luz por nivel, nao custo). E' o sistema
+  de sondas do titulo escalando com a cena. Candidatos futuros: (1) portar formas Wave32 para os computes de RT
+  (a nossa carta e de 32 lanes; o PR #2220 do fork e o comeco dessa frente); (2) perguntar ao fork como baratear
+  o gather (regra 24, com os nossos numeros); (3) DLSS quality ja corta 6x (14,3 fps no barco).
+- RESUMO DO TRADE-OFF PARA O JOGADOR: C6 = 16,4 fps nativos com a imagem de 99 por cento (195 estagios de GS
+  fora); C9 = imagem COMPLETA (0 recusas, GS desenhando) a 8,1 nativos / 12,9 com DLSS quality / ~25-28
+  apresentados com o FG 2x do perfil salvo dele. A diferenca concentra numa passada de sondas de luz.
