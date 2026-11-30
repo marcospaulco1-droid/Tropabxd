@@ -13807,6 +13807,14 @@ mod wide_refresh_tests {
 #[derive(Default)]
 struct Batch {
     refreshes: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    /// Shadows whose pending writes a flush in this batch already found to
+    /// copy nothing (`VICTORY_NOOP_CACHE`, on by default; 0: ask again at
+    /// every flush). The same buffer views come back at each of a frame's
+    /// flushes, and `nothing_new_with` walks the watch ahead and the pages
+    /// each time. A shadow is dropped from here as soon as a write of the
+    /// title adds a refresh for it ([`Batch::add`]), so nothing new is
+    /// missed.
+    noop_known: std::sync::Mutex<std::collections::HashSet<usize>>,
     /// Where each copy (by address) is in `refreshes`: the list that makes
     /// the heap's buffers ready adds some 4,100 copies, and searching them
     /// for every refresh of a submission was tens of millions of
@@ -14232,6 +14240,10 @@ impl Batch {
         self.flush_copy();
         self.refreshes.clear();
         self.index.clear();
+        self.noop_known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.textures.clear();
         self.due.clear();
         self.placed.clear();
@@ -14322,6 +14334,12 @@ impl Batch {
     fn add(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, address: usize, len: usize) {
         let end = address + len;
         let key = std::sync::Arc::as_ptr(shadow) as usize;
+        if noop_cache() {
+            self.noop_known
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+        }
         if self.ahead.get(&key).is_some_and(|&(from, to)| from <= address && end <= to) {
             return;
         }
@@ -14816,7 +14834,9 @@ impl Batch {
                 crate::shadow::wide_each_scoped(self.refreshes.len(), grain, &|lo, hi| {
                     let mut noops = 0u64;
                     for (shadow, from, to) in &self.refreshes[lo..hi] {
-                        if check_noop && shadow.nothing_new_with(ahead_snap, *from, *to - *from) {
+                        if check_noop
+                            && noop_shadow(&self.noop_known, shadow, ahead_snap, *from, *to)
+                        {
                             noops += 1;
                             continue;
                         }
@@ -14844,7 +14864,7 @@ impl Batch {
             let ahead_snap = &self.ahead_snap;
             let mut noops = 0u64;
             for (shadow, from, to) in &self.refreshes {
-                if shadow.nothing_new_with(ahead_snap, *from, *to - *from) {
+                if noop_shadow(&self.noop_known, shadow, ahead_snap, *from, *to) {
                     noops += 1;
                     continue;
                 }
@@ -14866,6 +14886,44 @@ impl Batch {
             crate::watch::ask_ahead_done();
         }
     }
+}
+
+/// Whether a shadow a flush found to copy nothing is remembered for the rest
+/// of the batch (`VICTORY_NOOP_CACHE=0`: asked again at every flush). The
+/// same buffer views come back at each of a frame's flushes, and the test
+/// walks the watch ahead and the pages each time.
+fn noop_cache() -> bool {
+    crate::toggled!("VICTORY_NOOP_CACHE")
+}
+
+/// Whether a flush may pass over `shadow`'s window `from..to` as copying
+/// nothing, with the batch's cache of what an earlier flush in the same batch
+/// already found ([`noop_cache`]). Without the cache this is exactly
+/// `nothing_new_with`.
+fn noop_shadow(
+    known: &std::sync::Mutex<std::collections::HashSet<usize>>,
+    shadow: &std::sync::Arc<crate::shadow::Shadow>,
+    ahead: &[(usize, usize)],
+    from: usize,
+    to: usize,
+) -> bool {
+    let key = std::sync::Arc::as_ptr(shadow) as usize;
+    if noop_cache()
+        && known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
+    {
+        return true;
+    }
+    let nothing = shadow.nothing_new_with(ahead, from, to - from);
+    if nothing && noop_cache() {
+        known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+    }
+    nothing
 }
 
 /// At a flush among the steps with very many refreshes (the heap's buffer
