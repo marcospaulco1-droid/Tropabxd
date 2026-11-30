@@ -1060,6 +1060,31 @@ fn poke(base: usize, size: usize) {
     });
 }
 
+/// Whether `VICTORY_TITLE_DLL_DENY` (comma-separated file names, case ignored) names `file`:
+/// a DLL the title loads later that is then not found.
+#[cfg(windows)]
+fn denied_title_dll(file: &str) -> bool {
+    static DENY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let deny = DENY.get_or_init(|| {
+        let list: Vec<String> = std::env::var("VICTORY_TITLE_DLL_DENY")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !list.is_empty() {
+            println!("title dlls     not found on purpose (VICTORY_TITLE_DLL_DENY): {}", list.join(", "));
+        }
+        list
+    });
+    let name = file.rsplit(['\\', '/']).next().unwrap_or(file).to_ascii_lowercase();
+    let hit = deny.iter().any(|d| *d == name);
+    if hit {
+        println!("title dll      {name} denied (VICTORY_TITLE_DLL_DENY): the title is told it is not found");
+    }
+    hit
+}
+
 /// DLLs the host or our runtime provide are never taken from the title.
 #[cfg(windows)]
 fn title_dll(host: &victory_hle::HostPolicy, dll: &str) -> bool {
@@ -1145,6 +1170,11 @@ impl LateDlls {
         file: &str,
         show: impl Fn(&str, victory_loader::BindReport),
     ) -> Result<Option<usize>> {
+        // `VICTORY_TITLE_DLL_DENY=a.dll,b.dll`: those of the title's DLLs are not found, as if the
+        // game folder lacked them (the title then goes the way it goes without them; for tests).
+        if denied_title_dll(file) {
+            return Ok(None);
+        }
         self.load_with(
             file,
             |wanted| victory_loader::load_title_dll(file, &self.title_dir, &self.cache_dir, wanted),

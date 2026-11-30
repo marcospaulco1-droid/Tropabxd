@@ -3236,18 +3236,36 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
-        let twins = raw_twins() && fits(2 * RAW_TWINS);
+        // Shader-visible heaps lie in the card memory the CPU writes. Without a resizable BAR
+        // (Smart Access Memory off, or Windows 10) that is a window of 256 MB: four heaps of
+        // 2^22 views (128 MB each with the raw twins) asked for 513 MB of it on an RX 6600 XT,
+        // and the driver removed the device on entering the world (Radeon Memory Visualizer:
+        // "this heap is currently oversubscribed", nearly all of it descriptors). There the
+        // heaps take NVIDIA's size, [`PORTABLE_VIEWS`] without twins (32 MB each).
+        // `VICTORY_VIEW_HEAPS=wide` / `compact` sets it either way.
+        let compact = match std::env::var("VICTORY_VIEW_HEAPS").ok().as_deref().map(str::trim) {
+            Some("wide") => false,
+            Some("compact") => true,
+            _ => !host.mapped_card_memory(),
+        };
+        let twins = !compact && raw_twins() && fits(2 * RAW_TWINS);
         if twins {
             victory_shader::emit::set_raw_views(RAW_TWINS);
         }
         // (The twins lie past the null slot.)
         let views = if twins {
             RAW_TWINS
-        } else if fits(UNCAPPED_VIEWS) {
+        } else if !compact && fits(UNCAPPED_VIEWS) {
             UNCAPPED_VIEWS
         } else {
             PORTABLE_VIEWS
         };
+        if compact {
+            tracing::info!(
+                "view heaps kept to {PORTABLE_VIEWS} views without raw twins: the card memory the CPU writes \
+                 is the small window (no resizable BAR); VICTORY_VIEW_HEAPS=wide makes them large"
+            );
+        }
         tracing::info!(
             views,
             raw_twins = twins,

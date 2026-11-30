@@ -1947,7 +1947,21 @@ fn create() -> anyhow::Result<Host> {
             .is_ok()
         {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host wave lanes");
-            victory_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
+            // `VICTORY_HOST_WAVE=32`: translate as for a host whose waves are at most 32 lanes
+            // (NVIDIA's path: console wave64 programs in 32-lane halves, `WaveSize(32)`) on a GPU
+            // that also runs 64 (RDNA). Only within what the GPU runs; part of the shader cache's key.
+            let max = match std::env::var("VICTORY_HOST_WAVE").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+                Some(w) if (w == 32 || w == 64) && w >= o1.WaveLaneCountMin && w <= o1.WaveLaneCountMax => {
+                    tracing::info!(lanes = w, "host waves taken as at most this wide (VICTORY_HOST_WAVE)");
+                    w
+                }
+                Some(w) => {
+                    tracing::warn!(lanes = w, "VICTORY_HOST_WAVE ignored: not 32 or 64 within the GPU's wave sizes");
+                    o1.WaveLaneCountMax
+                }
+                None => o1.WaveLaneCountMax,
+            };
+            victory_shader::emit::set_host_max_wave(max);
             // (RDNA has waves of 32 and 64, the vendor's older cards of 64 alone.)
             // `VICTORY_HOST_RDNA=1` takes any card for one, to time `VICTORY_RDNA_FLOAT`'s
             // host-neutral bits (2, the legacy products) elsewhere.
