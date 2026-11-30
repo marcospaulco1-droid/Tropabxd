@@ -1657,3 +1657,10 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   23,9 vs H23 27,3: variacao entre runs (a nota do proprio fork: lancamentos derivam +/-10 por cento numa
   sessao); repitir para decidir adocao formal da C10 como base. O resto do #1944 (f37bf0997/5c604fec1/
   abf4fe079) fica na arvore para a proxima bateria.
+
+## C10 - TRES REPETICOES NATIVAS 20261130 08:15 (074941/080257/080908): 15,2 / 13,8 / 12,5 - ZERO QUEBRAS NAS TRES
+- A adocao da C10 (nvidiafork9) como base de sessao longa: ZERO 0x80070057 nas tres (o conserto da linha da
+  VRAM dentro), mediana das medias ~13,8 contra a C6 de 16,4 numa unica run (C6 tambem tem ruido de sessao;
+  repitir a C6 quando sobrar slot para a mesma decisao). Escritorio das tres: 23,9 / 22,1 / (3a a ler).
+- O QUE A C10 COMPRA: sessao longa sem a queda da linha da VRAM (a classe de quebra que o jogador pegou),
+  RESIDENCY_PRIORITY para render targets, hot paths do refresh (locks, ask_once, copias pequenas paralelas).
