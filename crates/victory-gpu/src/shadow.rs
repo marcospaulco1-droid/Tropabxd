@@ -119,6 +119,9 @@ pub(crate) struct Shadow {
     unsized_asks: AtomicU64,
     /// Whether shaders were ever declared to write it.
     written: std::sync::atomic::AtomicBool,
+    /// Whether any shader write into this copy was left on the card without
+    /// copying back to title memory (`VICTORY_UNIFIED_ALIAS_STRICT=1`).
+    card_left: std::sync::atomic::AtomicBool,
     /// A number no other copy has had. Its address is no name for a copy:
     /// one let go and another made may share it.
     id: u64,
@@ -4198,11 +4201,22 @@ fn cut_protections(all: &mut std::collections::BTreeMap<u64, (u64, u32)>, a: u64
 
 /// The title let go of `[at, at + len)` (`len` 0: of the record at `at`).
 pub(crate) fn protection_freed(at: usize, len: usize) {
-    let mut all = PROTECTIONS.write().unwrap_or_else(|e| e.into_inner());
-    if len == 0 {
-        all.remove(&(at as u64));
-    } else {
-        cut_protections(&mut all, at as u64, at as u64 + len as u64);
+    let cut = {
+        let mut all = PROTECTIONS.write().unwrap_or_else(|e| e.into_inner());
+        if len == 0 {
+            all.remove(&(at as u64));
+            None
+        } else {
+            let a = at as u64;
+            let b = a.saturating_add(len as u64);
+            cut_protections(&mut all, a, b);
+            Some((a, b))
+        }
+    };
+    if let Some((a, b)) = cut
+        && unified_alias_strict()
+    {
+        ever_aliased_cut(a, b);
     }
 }
 
@@ -4300,20 +4314,226 @@ fn unified_back() -> Option<[bool; mem_class::COUNT]> {
 /// the card is lost to it. Faces came out with vertices pulled to one point
 /// without this: data a pass writes into small write-combined buffers is
 /// read by a later pass through another copy.
-fn unified_pieces(address: u64, len: u64, left: bool, wc_left: bool, owner: Option<&Shadow>) -> Vec<(u64, u64)> {
+/// Strict alias protection for `VICTORY_UNIFIED_BACK` (`VICTORY_UNIFIED_ALIAS_STRICT=1`;
+/// off by default):
+/// - checks overlap with other live copies regardless of `owner.len` (removing
+///   the 1 MiB blind spot where a write through a large pool or loose window
+///   could starve a smaller vertex buffer such as skinned faces or hair);
+/// - remembers every aliased address interval in [`EVER_ALIASED`] so later
+///   writes still copy back even if the reader copy is evicted and recreated;
+/// - notifies `list.note_batch_write` for pieces left on the card.
+fn unified_alias_strict() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_UNIFIED_ALIAS_STRICT"))
+}
+
+/// Disjoint merged `[start, end)` intervals of title memory that have been
+/// observed covered by more than one host copy. Leaf lock: never nested with
+/// `PROTECTIONS`, `BUFFERS`, or `LOOSE`.
+#[derive(Default)]
+struct EverAliased {
+    ranges: BTreeMap<u64, u64>,
+}
+
+impl EverAliased {
+    fn record(&mut self, mut a: u64, mut b: u64) -> bool {
+        if a >= b {
+            return false;
+        }
+        let mut to_remove = Vec::new();
+        for (&s, &e) in self.ranges.range(..=b).rev() {
+            if e < a {
+                break;
+            }
+            if s <= a && e >= b {
+                return false;
+            }
+            a = a.min(s);
+            b = b.max(e);
+            to_remove.push(s);
+        }
+        for s in to_remove {
+            self.ranges.remove(&s);
+        }
+        self.ranges.insert(a, b);
+        true
+    }
+
+    fn touches(&self, a: u64, b: u64) -> bool {
+        if a >= b {
+            return false;
+        }
+        self.ranges.range(..b).next_back().is_some_and(|(_, &e)| e > a)
+    }
+
+    fn cut(&mut self, a: u64, b: u64) -> bool {
+        if a >= b {
+            return false;
+        }
+        let hit: Vec<(u64, u64)> =
+            self.ranges.range(..b).rev().take_while(|(_, e)| **e > a).map(|(&s, &e)| (s, e)).collect();
+        if hit.is_empty() {
+            return false;
+        }
+        for (s, e) in hit {
+            self.ranges.remove(&s);
+            if s < a {
+                self.ranges.insert(s, a);
+            }
+            if e > b {
+                self.ranges.insert(b, e);
+            }
+        }
+        true
+    }
+
+    fn bounds(&self) -> (u64, u64) {
+        let lo = self.ranges.keys().next().copied().unwrap_or(0);
+        let hi = self.ranges.values().next_back().copied().unwrap_or(0);
+        (lo, hi)
+    }
+}
+
+static EVER_ALIASED: RwLock<EverAliased> = RwLock::new(EverAliased { ranges: BTreeMap::new() });
+static EVER_ALIASED_BOUNDS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Count of newly created host copies that overlapped an existing copy which
+/// had already left shader writes on the card (`VICTORY_UNIFIED_ALIAS_STRICT=1`).
+static LATE_ALIAS_HITS: AtomicU64 = AtomicU64::new(0);
+
+fn update_ever_aliased_bounds(all: &EverAliased) {
+    let (lo, hi) = all.bounds();
+    EVER_ALIASED_BOUNDS[0].store(lo, Ordering::Release);
+    EVER_ALIASED_BOUNDS[1].store(hi, Ordering::Release);
+}
+
+fn ever_aliased_touches(a: u64, b: u64) -> bool {
+    if a >= b {
+        return false;
+    }
+    let hi = EVER_ALIASED_BOUNDS[1].load(Ordering::Acquire);
+    if hi == 0 || a >= hi {
+        return false;
+    }
+    let lo = EVER_ALIASED_BOUNDS[0].load(Ordering::Acquire);
+    if b <= lo {
+        return false;
+    }
+    EVER_ALIASED.read().unwrap_or_else(|e| e.into_inner()).touches(a, b)
+}
+
+fn ever_aliased_record(a: u64, b: u64) {
+    if a >= b {
+        return;
+    }
+    if ever_aliased_touches(a, b) {
+        let already_full = {
+            let guard = EVER_ALIASED.read().unwrap_or_else(|e| e.into_inner());
+            guard.ranges.range(..=a).next_back().is_some_and(|(_, &e)| e >= b)
+        };
+        if already_full {
+            return;
+        }
+    }
+    let mut guard = EVER_ALIASED.write().unwrap_or_else(|e| e.into_inner());
+    if guard.record(a, b) {
+        update_ever_aliased_bounds(&guard);
+    }
+}
+
+fn ever_aliased_cut(a: u64, b: u64) {
+    if !ever_aliased_touches(a, b) {
+        return;
+    }
+    let mut guard = EVER_ALIASED.write().unwrap_or_else(|e| e.into_inner());
+    if guard.cut(a, b) {
+        update_ever_aliased_bounds(&guard);
+    }
+}
+
+/// Checks whether any live host copy other than `owner` overlaps `[a, b)`,
+/// recording only the exact overlapping sub-ranges in [`EVER_ALIASED`].
+fn shared_with_others_and_record(owner: &Shadow, a: u64, b: u64) -> bool {
+    let Some(len) = b.checked_sub(a).filter(|&l| l > 0) else {
+        return false;
+    };
+    let mut overlaps: Vec<(u64, u64)> = Vec::new();
+    for_each_overlapping(a, len, |s| {
+        if !std::ptr::eq(Arc::as_ptr(s), owner) {
+            let lo = a.max(s.start);
+            let hi = b.min(s.start.saturating_add(s.len));
+            if lo < hi {
+                overlaps.push((lo, hi));
+            }
+        }
+    });
+    if overlaps.is_empty() {
+        return false;
+    }
+    for (lo, hi) in overlaps {
+        ever_aliased_record(lo, hi);
+    }
+    true
+}
+
+/// Records any overlapping subranges between a newly created `Shadow` and
+/// already-live copies into [`EVER_ALIASED`]. Must be called with `BUFFERS`
+/// and `LOOSE` locks released.
+fn note_new_shadow_aliases(new_shadow: &Shadow) {
+    if !unified_alias_strict() || new_shadow.len == 0 {
+        return;
+    }
+    let new_start = new_shadow.start;
+    let new_end = new_start.saturating_add(new_shadow.len);
+    let mut overlaps: Vec<(u64, u64)> = Vec::new();
+    let mut late = false;
+    for_each_overlapping(new_start, new_shadow.len, |other| {
+        if std::ptr::eq(Arc::as_ptr(other), new_shadow) {
+            return;
+        }
+        let lo = new_start.max(other.start);
+        let hi = new_end.min(other.start.saturating_add(other.len));
+        if lo < hi {
+            overlaps.push((lo, hi));
+            if other.card_left.load(Ordering::Acquire) {
+                late = true;
+            }
+        }
+    });
+    for (lo, hi) in overlaps {
+        ever_aliased_record(lo, hi);
+    }
+    if late {
+        LATE_ALIAS_HITS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn unified_pieces_split(
+    address: u64,
+    len: u64,
+    left: bool,
+    wc_left: bool,
+    owner: Option<&Shadow>,
+) -> (Vec<(u64, u64)>, Vec<(u64, u64)>) {
     let keep = unified_back();
     if keep.is_none() && !unified_stats() {
-        return if left { Vec::new() } else { vec![(address, address + len)] };
+        return if left { (Vec::new(), vec![(address, address + len)]) } else { (vec![(address, address + len)], Vec::new()) };
     }
+    let strict = unified_alias_strict();
     let pieces = class_pieces(address, len);
     let mut out = Vec::with_capacity(pieces.len());
+    let mut skipped = Vec::new();
     for (a, b, c) in pieces {
         CLASS_BYTES[0][c].fetch_add(b - a, Ordering::Relaxed);
         let left_here = left || !keep.is_none_or(|k| k[c]) || wc_left && c == mem_class::WRITE_COMBINED;
-        let aliased = left_here
-            && !left
-            && unified_alias()
-            && owner.is_some_and(|o| o.len < unified_alias_max() && shared_with_others(o, a, b));
+        let aliased = if left_here && !left && unified_alias() {
+            if strict {
+                owner.is_some_and(|o| ever_aliased_touches(a, b) || shared_with_others_and_record(o, a, b))
+            } else {
+                owner.is_some_and(|o| o.len < unified_alias_max() && shared_with_others(o, a, b))
+            }
+        } else {
+            false
+        };
         if aliased {
             ALIASED_BACK.fetch_add(b - a, Ordering::Relaxed);
         }
@@ -4322,9 +4542,19 @@ fn unified_pieces(address: u64, len: u64, left: bool, wc_left: bool, owner: Opti
             out.push((a, b));
         } else {
             CLASS_BYTES[2][c].fetch_add(b - a, Ordering::Relaxed);
+            if strict {
+                if let Some(o) = owner {
+                    o.card_left.store(true, Ordering::Release);
+                }
+                skipped.push((a, b));
+            }
         }
     }
-    out
+    (out, skipped)
+}
+
+fn unified_pieces(address: u64, len: u64, left: bool, wc_left: bool, owner: Option<&Shadow>) -> Vec<(u64, u64)> {
+    unified_pieces_split(address, len, left, wc_left, owner).0
 }
 
 /// Whether [`unified_pieces`] copies back what another copy holds
@@ -4374,12 +4604,23 @@ pub(crate) fn class_line(frames: f64) {
     let row = |v: &[f64]| {
         mem_class::NAMES.iter().zip(v).map(|(n, v)| format!("{n} {v:.1}")).collect::<Vec<_>>().join(", ")
     };
-    tracing::info!(
-        "unified memory: shader writes per frame by memory class, MB: declared [{}]; to copy back [{}]; left on the host side [{}]; copied back as another copy holds them {aliased:.1}",
-        row(&declared),
-        row(&back),
-        row(&left)
-    );
+    if unified_alias_strict() {
+        let ever_ranges = EVER_ALIASED.read().unwrap_or_else(|e| e.into_inner()).ranges.len();
+        let late_hits = LATE_ALIAS_HITS.swap(0, Ordering::Relaxed);
+        tracing::info!(
+            "unified memory: shader writes per frame by memory class, MB: declared [{}]; to copy back [{}]; left on the host side [{}]; copied back as another copy holds them {aliased:.1}; strict alias ranges {ever_ranges}, late hits {late_hits}",
+            row(&declared),
+            row(&back),
+            row(&left)
+        );
+    } else {
+        tracing::info!(
+            "unified memory: shader writes per frame by memory class, MB: declared [{}]; to copy back [{}]; left on the host side [{}]; copied back as another copy holds them {aliased:.1}",
+            row(&declared),
+            row(&back),
+            row(&left)
+        );
+    }
 }
 
 /// Copia +gerenc xbox (2026-11-28): whether a refresh passes over the 4 KiB
@@ -4601,6 +4842,53 @@ mod unified_class_tests {
         assert_eq!(c::of_protection(0x42404), c::WRITE_COMBINED);
         protection_freed(base, 0x30000);
         assert_eq!(class_pieces(base as u64, 0x100), vec![(base as u64, base as u64 + 0x100, c::UNKNOWN)]);
+    }
+}
+
+
+#[cfg(test)]
+mod unified_alias_strict_tests {
+    use super::EverAliased;
+
+    #[test]
+    fn ever_aliased_merges_overlapping_and_adjacent_intervals() {
+        let mut set = EverAliased::default();
+        assert!(set.record(100, 200));
+        assert!(set.record(300, 400));
+        assert_eq!(set.ranges.len(), 2);
+        assert!(set.record(200, 350));
+        assert_eq!(set.ranges.len(), 1);
+        assert_eq!(set.ranges.get(&100), Some(&400));
+        assert_eq!(set.bounds(), (100, 400));
+        assert!(!set.record(150, 250));
+    }
+
+    #[test]
+    fn ever_aliased_touches_respects_half_open_boundaries() {
+        let mut set = EverAliased::default();
+        set.record(0x1000, 0x2000);
+        set.record(0x4000, 0x5000);
+        assert!(!set.touches(0x0000, 0x1000));
+        assert!(set.touches(0x0fff, 0x1001));
+        assert!(set.touches(0x1800, 0x2800));
+        assert!(!set.touches(0x2000, 0x4000));
+        assert!(set.touches(0x4fff, 0x6000));
+        assert!(!set.touches(0x5000, 0x6000));
+        assert!(!set.touches(0x1000, 0x1000));
+    }
+
+    #[test]
+    fn ever_aliased_cut_splits_and_trims_cleanly() {
+        let mut set = EverAliased::default();
+        set.record(0x1000, 0x5000);
+        assert!(set.cut(0x2000, 0x3000));
+        assert_eq!(set.ranges.len(), 2);
+        assert_eq!(set.ranges.get(&0x1000), Some(&0x2000));
+        assert_eq!(set.ranges.get(&0x3000), Some(&0x5000));
+        assert!(!set.touches(0x2000, 0x3000));
+        assert!(set.cut(0x0000, 0x6000));
+        assert!(set.ranges.is_empty());
+        assert_eq!(set.bounds(), (0, 0));
     }
 }
 
@@ -6761,6 +7049,7 @@ impl Shadow {
             asked: [AtomicU64::new(u64::MAX), AtomicU64::new(0)],
             unsized_asks: AtomicU64::new(0),
             written: Default::default(),
+            card_left: Default::default(),
             id: {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -6858,7 +7147,11 @@ impl Shadow {
                     || self.mapped && !self.window)
                     && (wc_pieces() || self.write_combined())
             };
-            for (a, b) in unified_pieces(address, len.min(self.left(address)), false, wc_left, Some(self)) {
+            let (back, skipped) = unified_pieces_split(address, len.min(self.left(address)), false, wc_left, Some(self));
+            for (a, b) in skipped {
+                list.note_batch_write(a, b - a);
+            }
+            for (a, b) in back {
                 list.defer_gpu_write(self, a as usize, (b - a) as usize);
             }
             return;
@@ -6913,7 +7206,11 @@ impl Shadow {
                 (self.card.is_some() && wc_no_back() && self.len >= wc_no_back_min() || self.mapped && !self.window)
                     && (wc_pieces() || self.write_combined())
             };
-            for (a, b) in unified_pieces(address, len, false, wc_left, Some(self)) {
+            let (back, skipped) = unified_pieces_split(address, len, false, wc_left, Some(self));
+            for (a, b) in skipped {
+                list.note_batch_write(a, b - a);
+            }
+            for (a, b) in back {
                 #[cfg(feature = "diagnostics")]
                 crate::host::wide_write(a, b - a, pipeline);
                 list.defer_gpu_write(self, a as usize, (b - a) as usize);
@@ -9987,14 +10284,20 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
         if let Some(placed) = crate::port::place_for(key.0, len, false) {
             let shadow = Arc::new(Shadow::placed(placed, key.0, len, false));
             remember_placed(&shadow);
+            let out = shadow.clone();
             entry.shadow = Some(shadow);
-            return BufferHit::Found(entry.shadow.clone());
+            drop(state);
+            note_new_shadow_aliases(&out);
+            return BufferHit::Found(Some(out));
         }
         if !big && let Some(placed) = crate::inplace::place_for(key.0, len, false) {
             let shadow = Arc::new(Shadow::placed(placed, key.0, len, false));
             remember_placed(&shadow);
+            let out = shadow.clone();
             entry.shadow = Some(shadow);
-            return BufferHit::Found(entry.shadow.clone());
+            drop(state);
+            note_new_shadow_aliases(&out);
+            return BufferHit::Found(Some(out));
         }
         // Write-combined memory with `VICTORY_WC_BAR`: one buffer in the card's
         // memory that the CPU maps, no CPU's side, nothing sent, and what
@@ -10016,8 +10319,11 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
             let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
             shadow.mapped = true;
             *shadow.wc.get_mut() = 2;
-            entry.shadow = Some(Arc::new(shadow));
-            return BufferHit::Found(entry.shadow.clone());
+            let out = Arc::new(shadow);
+            entry.shadow = Some(out.clone());
+            drop(state);
+            note_new_shadow_aliases(&out);
+            return BufferHit::Found(Some(out));
         }
         let admission = card_admission(size);
         // The copies the policy refuses a device-local side are the ones that would stay in
@@ -10028,8 +10334,11 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
         {
             let shadow = Arc::new(Shadow::placed(placed, key.0, len, false));
             remember_placed(&shadow);
+            let out = shadow.clone();
             entry.shadow = Some(shadow);
-            return BufferHit::Found(entry.shadow.clone());
+            drop(state);
+            note_new_shadow_aliases(&out);
+            return BufferHit::Found(Some(out));
         }
         let Some((buffer, data, cpu)) = buffer_sides(size, card_for, &CARD_BYTES[0]) else {
             return BufferHit::Found(None);
@@ -10078,7 +10387,11 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
         if shadow.card.is_some() {
             carded(&shadow);
         }
+        let out = shadow.clone();
         entry.shadow = Some(shadow);
+        drop(state);
+        note_new_shadow_aliases(&out);
+        return BufferHit::Found(Some(out));
     }
     BufferHit::Found(entry.shadow.clone())
 }
@@ -10589,6 +10902,8 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     let shadow = made_window(start, len)?;
     note(&shadow);
     map.insert((start, len), shadow.clone());
+    drop(map);
+    note_new_shadow_aliases(&shadow);
     Some(shadow)
 }
 
@@ -10744,10 +11059,15 @@ fn grown(address: u64, end: u64, unsized_ask: bool, note: &dyn Fn(&Shadow)) -> O
         shadow.asked[0].fetch_min(old.asked[0].load(Ordering::Relaxed), Ordering::Relaxed);
         shadow.asked[1].fetch_max(old.asked[1].load(Ordering::Relaxed), Ordering::Relaxed);
         shadow.unsized_asks.fetch_add(old.unsized_asks.load(Ordering::Relaxed), Ordering::Relaxed);
+        if old.card_left.load(Ordering::Acquire) {
+            shadow.card_left.store(true, Ordering::Release);
+        }
         GROWN[0].fetch_add(1, Ordering::Relaxed);
     }
     note(&shadow);
     map.insert((from, to - from), shadow.clone());
+    drop(map);
+    note_new_shadow_aliases(&shadow);
     Some(shadow)
 }
 
