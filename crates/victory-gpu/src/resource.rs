@@ -3105,6 +3105,12 @@ pub(crate) fn let_go_idle() {
     // 4.4 GB at most, three quarters held by nothing and idle 30 s and more,
     // while the sweep let go older copies still mapped and 9,224 of those were
     // made and uploaded again). A part of the table at each look.
+    // (So os candidatos sao coletados aqui, sob o lock da tabela; o trabalho
+    // de verdade - `made`, `unstage`, retire - corre DEPOIS, com a tabela
+    // solta: o titulo pede a tabela sob o guarda de escrita (hand_out_resource)
+    // e o ciclo ABBA fecha se a varredura a segura durante o evict. Medido nos
+    // deadlocks da C8: dumps de 20261129-232248 e 20261129-235640.)
+    let mut streamed: Vec<usize> = Vec::new();
     if sweep_unmapped_on() {
         const PART: usize = 8192;
         static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -3125,34 +3131,7 @@ pub(crate) fn let_go_idle() {
             {
                 continue;
             }
-            let gone = {
-                let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
-                let free = made.as_ref().is_some_and(|(host, _)| {
-                    crate::host::long_ago(r.host.used.load(Relaxed), STREAMED_OUT_IDLE_MS, IDLE_FRAMES)
-                        && std::sync::Arc::strong_count(host) == 1
-                        && crate::host::references(&host.texture) == 1
-                });
-                if free {
-                    crate::texture::unstage(at as This);
-                    r.host.wanted.store(u32::MAX, Relaxed);
-                    made.take()
-                } else {
-                    None
-                }
-            };
-            if let Some((host, _)) = gone {
-                r.host.gone.store(true, Relaxed);
-                KINDS[2].fetch_add(1, Relaxed);
-                KINDS[3].fetch_add(host.bytes, Relaxed);
-                STREAMED_OUT[0].fetch_add(1, Relaxed);
-                STREAMED_OUT[1].fetch_add(host.bytes, Relaxed);
-                went += 1;
-                bytes += host.bytes;
-                if first.is_none() {
-                    first = Some(at);
-                }
-                crate::host::retire(host);
-            }
+            streamed.push(at);
         }
         FROM.store(if looked == PART { next } else { 0 }, Relaxed);
     }
@@ -3168,6 +3147,41 @@ pub(crate) fn let_go_idle() {
             }
         }
         by_age.sort_unstable();
+    }
+    // A tabela e' solta AQUI: nada de made/unstage/guardas sob ela.
+    drop(all);
+    for at in streamed.drain(..) {
+        // SAFETY: a texture leaves the table before it is freed, under the
+        // lock held by the caller (`Drop for Resource`).
+        let r = unsafe { &*(at as *const Resource) };
+        let gone = {
+            let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+            let free = made.as_ref().is_some_and(|(host, _)| {
+                crate::host::long_ago(r.host.used.load(Relaxed), STREAMED_OUT_IDLE_MS, IDLE_FRAMES)
+                    && std::sync::Arc::strong_count(host) == 1
+                    && crate::host::references(&host.texture) == 1
+            });
+            if free {
+                crate::texture::unstage(at as This);
+                r.host.wanted.store(u32::MAX, Relaxed);
+                made.take()
+            } else {
+                None
+            }
+        };
+        if let Some((host, _)) = gone {
+            r.host.gone.store(true, Relaxed);
+            KINDS[2].fetch_add(1, Relaxed);
+            KINDS[3].fetch_add(host.bytes, Relaxed);
+            STREAMED_OUT[0].fetch_add(1, Relaxed);
+            STREAMED_OUT[1].fetch_add(host.bytes, Relaxed);
+            went += 1;
+            bytes += host.bytes;
+            if first.is_none() {
+                first = Some(at);
+            }
+            crate::host::retire(host);
+        }
     }
     // Without one, while textures are kept for minutes, a part of them at
     // each look, the next one at the next: a play has over 100,000
@@ -3378,23 +3392,28 @@ pub(crate) fn let_go_idle() {
             }
         }
     } else {
-        let all = textures();
-        // With a limit, the longest idle first.
-        let mut by_age: Vec<(u64, usize)> = Vec::new();
-        if most != u64::MAX {
-            for &at in all.iter() {
-                // SAFETY: as below.
-                let r = unsafe { &*(at as *const Resource) };
-                let used = r.host.used.load(Relaxed);
-                if used != 0 && fills(&r.desc) && crate::host::long_ago(used, idle_ms, IDLE_FRAMES) {
-                    by_age.push((used & 0xffff_ffff, at));
+        // (Candidatos sob o lock da tabela, evict fora dele - como nos outros
+        // trechos: o ABBA com hand_out_resource fecha se o evict corre sob a tabela.)
+        let these: Vec<usize> = {
+            let all = textures();
+            // With a limit, the longest idle first.
+            let mut by_age: Vec<(u64, usize)> = Vec::new();
+            if most != u64::MAX {
+                for &at in all.iter() {
+                    // SAFETY: as below.
+                    let r = unsafe { &*(at as *const Resource) };
+                    let used = r.host.used.load(Relaxed);
+                    if used != 0 && fills(&r.desc) && crate::host::long_ago(used, idle_ms, IDLE_FRAMES) {
+                        by_age.push((used & 0xffff_ffff, at));
+                    }
                 }
+                by_age.sort_unstable();
             }
-            by_age.sort_unstable();
-        }
-        let from = if part == PART { FROM.load(Relaxed) } else { 0 };
+            let from = if part == PART { FROM.load(Relaxed) } else { 0 };
+            all.range(from..).take(part).copied().chain(by_age.iter().map(|&(_, at)| at)).collect()
+        };
         let mut looked = 0;
-        for at in all.range(from..).take(part).copied().chain(by_age.iter().map(|&(_, at)| at)) {
+        for at in these {
             if bytes >= most {
                 break;
             }
@@ -3406,11 +3425,6 @@ pub(crate) fn let_go_idle() {
                 crate::host::retire(host);
             }
         }
-        // The table of textures is let go first: `slot_evict` takes it itself,
-        // and a lock taken twice by one thread waits for ever (upstream's patch
-        // 07: the hang of every run with `VICTORY_SLOT_EVICT=1` as soon as the
-        // card passed its line).
-        drop(all);
     }
     // Every 5 s, also reclaim placed render targets / UAVs whose title memory
     // has been unmapped and which have been idle and unreferenced for 30 s.
@@ -3422,18 +3436,27 @@ pub(crate) fn let_go_idle() {
     {
         let mut dead_rts = 0u64;
         let mut dead_bytes = 0u64;
-        for &at in all.iter() {
-            // SAFETY: table lock `all` is held.
+        // (Candidatos sob o lock da tabela, trabalho fora - como acima.)
+        let rts: Vec<usize> = {
+            let all = textures();
+            all.iter()
+                .copied()
+                .filter(|&at| {
+                    // SAFETY: table lock `all` is held.
+                    let r = unsafe { &*(at as *const Resource) };
+                    let used = r.host.used.load(Relaxed);
+                    !(used == 0
+                        || fills(&r.desc)
+                        || !r.host.placed.load(Relaxed)
+                        || !crate::host::long_ago(used, 30_000, 60)
+                        || crate::texture::committed(r.data().cast_const(), 1))
+                })
+                .collect()
+        };
+        for at in rts {
+            // SAFETY: a texture leaves the table before it is freed, under the
+            // lock held by the caller (`Drop for Resource`).
             let r = unsafe { &*(at as *const Resource) };
-            let used = r.host.used.load(Relaxed);
-            if used == 0
-                || fills(&r.desc)
-                || !r.host.placed.load(Relaxed)
-                || !crate::host::long_ago(used, 30_000, 60)
-                || crate::texture::committed(r.data().cast_const(), 1)
-            {
-                continue;
-            }
             let gone = {
                 let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
                 let idle = made.as_ref().is_some_and(|(host, _)| {
@@ -3462,11 +3485,9 @@ pub(crate) fn let_go_idle() {
             tracing::info!(dead_rts, freed_mb = dead_bytes >> 20, "reclaimed unmapped idle render targets");
         }
     }
-    // The table of textures is let go first: `slot_evict` takes it itself,
-    // and a lock taken twice by one thread waits for ever (upstream's patch
-    // 07: the hang of every run with `VICTORY_SLOT_EVICT=1` as soon as the
-    // card passed its line).
-    drop(all);
+    // (A tabela ja foi solta acima; `slot_evict` toma a tabela ele mesmo, e um
+    // lock tomado duas vezes pela mesma thread espera para sempre - o upstream
+    // ja teve esse hang com VICTORY_SLOT_EVICT=1.)
     if most != u64::MAX {
         SWEEP_LIMITED[0].fetch_add(1, Relaxed);
         SWEEP_LIMITED[1].fetch_add(most, Relaxed);
