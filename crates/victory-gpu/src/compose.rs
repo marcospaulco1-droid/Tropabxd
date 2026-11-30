@@ -59,7 +59,7 @@ impl Placement {
 const CONSTANTS: u32 = 18;
 
 const SOURCE: &str = r#"
-#ifdef HDR
+#if HDR
 #define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=5, b0, visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 #else
 #define RS "RootConstants(num32BitConstants=18, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
@@ -67,7 +67,7 @@ const SOURCE: &str = r#"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
-#ifdef HDR
+#if HDR
 // HDR: the planes' DXGI colour spaces, the nits of SDR white, and whether
 // `over` is an interface plane (else it is the scene again).
 cbuffer Settings : register(b0) { float shadow_lift; uint scene_space; uint over_space; float paper_white; uint has_over; };
