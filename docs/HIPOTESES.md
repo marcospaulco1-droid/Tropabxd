@@ -1900,12 +1900,24 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   "um de cada vez antes de escritas de shader" ~296 por quadro (C11: 8) - refreshes seriais na thread de
   submissao, a entender. p90 do escritorio 216 ms (C11 54).
 
-## H50 - EM VOO: SALA PARA AS TEXTURAS (VICTORY_POOL_SMALL=1 sobre a base da H49)
-- Fundamento (retrato da placa no fim da H49): 14.593 de 14.891 MB; blocos do pool de texturas 4.224 MB com
-  1.596 MB livres por dentro; alvos do host 2.862 MB; copias na placa de buffers do titulo 3.542 MB;
-  3.353 texturas esperando sala, 100.216 passadas por nao mapeadas. O launcher do fork (30/11): com
-  POOL_SMALL=1 os blocos va~o de 3,9 para 2,8 GB. Eu tinha posto 0 pela nota mais antiga do `victory play`
-  ("com ele as arvores piscavam", 28/11). Criterio: esperando cai, blocos caem, FPS nao piora, arvores firmes.
+## H50 / H51 - CONFIRMADAS (runs 164234 e 164858, zero falhas): A C12 PASSA A C11
+- H50 (POOL_SMALL=1 sobre a base da H49): mediana 18,8; preparo 34,5 -> 30,1; texturas esperando 3.353 ->
+  2.394; blocos do pool 4.224 -> 2.816 MB (como o launcher media); 546 MB a mais livres na placa; piscar 2 em 145.
+- H51 (repeticao, so' o ambiente registrado da C12): mediana 17,9; escritorio 22,5; 2-4 mil draws 17,9;
+  preparo 29,9; copia de volta 9,5; espera de GPU 3,2; texturas esperando 2.619; piscar 3 em 291.
+- DUAS AMOSTRAS: 18,8 e 17,9 (media 18,3) contra 17,5 da C11 (H42, mesma cena, mesma hora de medicao).
+- O FLICKER DXR QUE O AUTOR MEDEU NAO APARECE: piscar em tres amplitudes (limiar 25%, 12%, 6%): candidata
+  2/10/16 de 145 (H50), C11 3/12/18 de 154. Uma alternancia quadro a quadro apareceria em quase todos os
+  quadros da gravacao a 10 fps (como as 90 piscadas do inicio da sessao); nao aparece.
+- AMBIENTE DA C12 REGISTRADO (nvidiafork10): main 84bd61e2c + 33 cherry-picks; RT por hardware (HW_RT=1),
+  copia de volta seletiva (WC_NO_BACK_HW=1), POOL_SMALL=1, luz da agua (WATER_LIGHT=1), sem os 4 switches de
+  memoria do sistema, AMBIENT_FLOOR 0,25, leave-out so' os 2 do fork (relocalizacao de rostos e nevoa de calor).
+- AINDA NAO E' A ARVORE DO JOGADOR: a troca da base (AGENTS.md, decisao de 26/11) exige pedido explicito do
+  jogador. O JOGAR-C11.bat segue na C11 ate ele pedir; a candidata e' esta, com os numeros acima.
+- PROXIMA PAREDE: o preparo (30 ms; C11 31,8): refreshes 13-15 ms em 42 flushes de 8,6-9,6 mil tells, ~296
+  refreshes seriais "antes de escritas de shader" por quadro (C11: 8). E as texturas: ~2,4-2,6 mil esperando
+  sala no fim de cada run (VRAM 13,8-14,6 de 14,7-14,9 GB; alvos do host 2,9 GB; copias na placa de buffers do
+  titulo 4,3 GB).
 
 
 ## PERGUNTA DO JOGADOR (30/11 16:20): "em algum PR resolveu carregar texturas antes?"
