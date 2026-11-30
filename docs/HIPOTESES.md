@@ -1759,12 +1759,17 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   sem VICTORY_NARROW_BARRIERS.
 - H35 aberta com o conserto do place_copy (29456a85e).
 
-## H35 - ABERTA 20261130 13:0x (diag 960 s): O PLACE_COPY CLASSICO VOLTA A COMMON
+## H35 - CONFIRMADA 20261130 13:52 (run 20261130-123518, diag 960 s): O PLACE_COPY CLASSICO VOLTA A COMMON
 - O conserto 29456a85e: place_copy classico devolve destino (COPY_DEST->COMMON) e fonte (COPY_SOURCE->COMMON,
-  WAR) no fim, e o caso fonte==destino ganha o mid (COPY_SOURCE->COPY_DEST antes da escrita via between);
-  place_source devolve o fonte. Espelho do que o caminho narrow ja fazia.
-- CRITERIO DE ACEITE: root SRV (14.818 na 121128) e source buffer (30.926) caem a ~0 na mesma janela de
-  960 s; zero quebras 0x80070057. Se cair, o relato ao fork (secao D/E) fecha com causa raiz completa.
+  WAR), e o caso fonte==destino ganha o mid; place_source devolve o fonte. Espelho do que o narrow ja fazia.
+- CRITERIO ATINGIDO: root SRV 14.818 -> **0** e source buffer 30.926 -> **0** (janela de 960 s, split ON,
+  238 s de mundo). Zero quebras (JANELA_FECHADA). A classe das copias do titulo na placa MORREU.
+- Restantes medidas na mesma run: destination buffer 638 (o WAR do place_constant - consertado em 3f6f0cc20,
+  exe pronto, verificacao na proxima run diag) e depth-read 62.533 (frente propria: a textura de depth
+  2560x1440 f39 em SRV 0xC0 nos draws das listas indiretas - nota: a leitura anterior de que o split a
+  eliminar estava ERRADA, era log parcial; o split NAO a decai).
+- CORRECAO DE LEITURA: o censo da 121128 completo tem depth-read 343.453 - meu "0" foi o log parcial do meio
+  da run (a classe aparece quando o mundo entra). Nas duas runs com split.
 
 ## H33 - CONFIRMADA 20261130 11:25 (run 112331): O COMPOSITOR DE DOIS PLANOS FUNCIONA
 - O conserto df82191dd (#ifdef HDR -> #if HDR): 0 falhas de compilacao (13.674 antes), 0 quebras, escritorio
