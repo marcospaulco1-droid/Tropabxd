@@ -293,20 +293,20 @@ fn partial_written() -> bool {
 /// frames). A texture also starts hot, for the ones written that way from
 /// the start (the six-star screen of the first seconds, which the hash
 /// never caught changing). `VICTORY_TEXTURE_HOT=0`: every 64th frame
-/// only, as before.
+/// only.
 fn hot_textures() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_HOT").is_none_or(|v| v != "0"))
 }
 
-/// Where in the turn's frames a texture's turn falls. By its 64 KB block
-/// alone, big textures at aligned addresses share one turn, so most of the
-/// bytes are hashed on one frame and little on the others.
-/// `VICTORY_TEXTURE_TURN_SPREAD=1` mixes the page number instead, so the
-/// same bytes spread over all the frames.
+/// Where in the turn's frames a texture's turn falls: a mix of its page
+/// number, so the bytes hashed spread over all the frames of the turn. By
+/// the 64 KB block alone (`VICTORY_TEXTURE_TURN_SPREAD=0`), big textures at
+/// addresses aligned to 64 blocks (4 MiB) share one turn, and most of the
+/// bytes are hashed on one frame in 64.
 fn turn_phase(start: usize) -> u64 {
     static SPREAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *SPREAD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_TURN_SPREAD").is_some_and(|v| v == "1")) {
+    if *SPREAD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_TURN_SPREAD").is_none_or(|v| v != "0")) {
         (start as u64 >> 12).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40
     } else {
         (start >> 16) as u64
