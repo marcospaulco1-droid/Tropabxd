@@ -38,6 +38,9 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL, E_PENDING};
 use super::xgameruntime::{Guid, HRESULT, Methods, Object, S_OK, add_ref, missing, put};
 use crate::{HleModule, hle_export};
 
+/// Decoded requests kept on disk (`VICTORY_DSTORAGE_CACHE`).
+mod dcache;
+
 /// `IDStorageFactoryX2`, the factory interface the title asks for.
 const FACTORY: Guid = Guid::new(
     0x6295_9d11,
@@ -201,9 +204,10 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     tracing::info!(path = name, iid = iid_text(iid), "dstorage: file opened");
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    let id = file_id(&kept, &file);
     let files = Files::new(file, Io::chosen());
     let path = kept.encode_utf16().collect();
-    let file = File { files, path, name: kept.clone() };
+    let file = File { files, path, name: kept.clone(), id };
     let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), file);
     if stream_log::on() {
         stream_log::line(format_args!("F\t{:x}\t{kept}", file as usize));
@@ -419,6 +423,25 @@ struct File {
     name: String,
     /// The path as the title named it, for error records.
     path: Vec<u16>,
+    /// The file's identity for [`dcache`]: BLAKE3 of the title's path and the
+    /// host file's length and last write.
+    id: [u8; 16],
+}
+
+/// [`File::id`] of a file just opened.
+fn file_id(path: &str, file: &std::fs::File) -> [u8; 16] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(path.as_bytes());
+    if let Ok(meta) = file.metadata() {
+        hasher.update(&meta.len().to_le_bytes());
+        let written = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        hasher.update(&written.to_le_bytes());
+    }
+    hasher.finalize().as_bytes()[..16].try_into().unwrap_or_default()
 }
 
 /// The path of the file `request` reads from; empty for a request whose
@@ -1494,6 +1517,13 @@ fn work(scheduler: &'static Scheduler) {
     }
 }
 
+/// Copia otimizacao: the 5 s storage summary as an info line, so a release
+/// build's log has it (`VICTORY_DSTORAGE_STATS=1`; off by default).
+fn stats_line() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DSTORAGE_STATS").is_some_and(|v| v == "1"))
+}
+
 impl Lanes {
     /// Reads submitted and not yet started, over all queues.
     fn waiting(&self) -> usize {
@@ -1539,6 +1569,31 @@ impl Lanes {
                         native_staging_errors_total = NATIVE_READ_ERRORS.load(Ordering::Relaxed),
                         guest_win32_reads_total = GUEST_WIN32_READS.load(Ordering::Relaxed),
                         "dstorage: native bridge counters");
+                }
+            }
+            // Copia otimizacao: the same sums as an info line, and the
+            // decoded-request cache's beside it (`VICTORY_DSTORAGE_STATS=1`).
+            if stats_line() {
+                let secs = elapsed.as_secs_f64();
+                tracing::info!(
+                    "dstorage, the last {:.1} s: {} requests, {:.1} MB written to destinations ({:.1} MB/s), 0.0 MB read \
+                     from files; worker ms: {:.0} busy ({:.2} workers), {:.0} inside file reads, {:.0} on BCPack ({} MB); {} starts \
+                     turned away for staging room; {} requests still waiting; the longest from a submit to its status entry 0.0 ms \
+                     (VICTORY_DSTORAGE_STATS)",
+                    secs,
+                    *requests,
+                    *bytes as f64 / 1e6,
+                    *bytes as f64 / secs / 1e6,
+                    busy.as_secs_f64() * 1e3,
+                    busy.as_secs_f64() / secs,
+                    reading * 1e3,
+                    self.bcpack.1.as_secs_f64() * 1e3,
+                    self.bcpack.0 / 1_000_000,
+                    self.refused,
+                    waiting
+                );
+                if let Some(cache) = dcache::get() {
+                    cache.log(secs);
                 }
             }
             tracing::debug!(
@@ -2479,6 +2534,18 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
             .map_err(|hr| fail(hr, "copying"));
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
+    // Decoded before (`dcache`): read back, with no file read and no decoding.
+    // Anything wrong with the kept entry falls through to the usual path.
+    let cache = dcache::get().filter(|c| c.wants(bc != 0));
+    let key = cache.map(|_| cache_key(request));
+    if let (Some(cache), Some(key)) = (cache, key)
+        && !cache.verify()
+        && let Some(entry) = cache.lookup(key)
+        && entry.len() <= size
+        && into_destination(request, size, |out| cache.read(key, entry, out)).is_ok()
+    {
+        return Ok(());
+    }
     let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
     landed();
     // The console's order: zlib first, then BCPack.
@@ -2490,11 +2557,17 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
     } else {
         source
     };
-    into_destination(request, size, |out| match tables {
-        Some(tables) => bcpack::decode(bc, &source, out, tables)
-            .map(|()| out.len())
-            .map_err(|e| fail(INVALID_DATA, &e.to_string())),
-        None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
+    into_destination(request, size, |out| {
+        let n = match tables {
+            Some(tables) => bcpack::decode(bc, &source, out, tables)
+                .map(|()| out.len())
+                .map_err(|e| fail(INVALID_DATA, &e.to_string())),
+            None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
+        }?;
+        if let (Some(cache), Some(key)) = (cache, key) {
+            cache.decoded(key, &out[..n]);
+        }
+        Ok(n)
     })?;
     tracing::trace!(
         options = format_args!("{options:#x}"),
@@ -2503,6 +2576,31 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
         "dstorage: request done"
     );
     Ok(())
+}
+
+/// A compressed request's key in [`dcache`]: where it reads (the file's
+/// identity and the offset, or a memory source's bytes), its sizes and how it
+/// decodes.
+fn cache_key(request: &Request) -> u128 {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"victory dstorage cache 1");
+    if request.options & MEMORY_SOURCE != 0 {
+        // SAFETY: the title's source holds `source_size` bytes until completion.
+        let bytes = unsafe { std::slice::from_raw_parts(request.source.cast::<u8>(), request.source_size as usize) };
+        hasher.update(b"memory");
+        hasher.update(bytes);
+    } else {
+        // SAFETY: a file object we created; the title keeps it open.
+        let file = unsafe { &*request.source.cast::<Instance<File>>() };
+        hasher.update(b"file");
+        hasher.update(&file.state.id);
+        hasher.update(&request.offset.to_le_bytes());
+    }
+    hasher.update(&request.source_size.to_le_bytes());
+    hasher.update(&request.destination_size.to_le_bytes());
+    hasher.update(&request.intermediate_size.to_le_bytes());
+    hasher.update(&(request.options & (ZLIB | BCPACK)).to_le_bytes());
+    u128::from_le_bytes(hasher.finalize().as_bytes()[..16].try_into().unwrap_or_default())
 }
 
 /// Inflates a zlib stream into `out`, returning the bytes written. A stream

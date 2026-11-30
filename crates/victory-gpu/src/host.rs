@@ -16573,6 +16573,7 @@ impl Meter {
         upq::line(frames);
         crate::shadow::exact_line(frames);
         crate::shadow::class_line(frames);
+        crate::shadow::refresh_top_line(frames);
         crate::descriptor::sync_line(frames);
         late_line(frames);
         crate::queue::behind_line(frames);

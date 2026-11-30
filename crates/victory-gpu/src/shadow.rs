@@ -4418,6 +4418,167 @@ pub(crate) fn write_combined_freed(at: usize, len: usize) {
     });
 }
 
+/// Copia otimizacao: which host copies the refreshes' bytes go to
+/// (`VICTORY_REFRESH_TOP=1`; off by default: a measurement, it changes
+/// nothing). Per frame: MB and time of [`Shadow::take`] by copy, the ten
+/// largest with their title address, size and class, and totals by class.
+pub(crate) fn refresh_top() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_REFRESH_TOP").is_some_and(|v| v == "1"))
+}
+
+/// One copy's share of the refreshes since the last line.
+#[derive(Default, Clone)]
+struct TopStat {
+    start: u64,
+    len: u64,
+    bytes: u64,
+    again: u64,
+    ns: u64,
+    runs: u64,
+    wc: bool,
+    card: bool,
+    written: bool,
+    window: bool,
+    view: bool,
+    run: bool,
+}
+
+static TOP: Mutex<Option<std::collections::HashMap<u64, TopStat>>> = Mutex::new(None);
+
+impl Shadow {
+    /// Counts one [`Shadow::take`] for [`refresh_top_line`].
+    fn top_note(&self, from: usize, to: usize, known: bool, ns: u64) {
+        let bytes = to.saturating_sub(from) as u64;
+        let mut top = TOP.lock().unwrap_or_else(|e| e.into_inner());
+        let stat = top.get_or_insert_with(Default::default).entry(self.id).or_insert_with(|| {
+            let cover = crate::inplace::cover(self.start as usize, self.len as usize);
+            TopStat {
+                start: self.start,
+                len: self.len,
+                wc: self.write_combined(),
+                card: self.card.is_some(),
+                window: self.window,
+                view: cover != crate::inplace::Cover::None,
+                run: matches!(cover, crate::inplace::Cover::Run(..)),
+                ..Default::default()
+            }
+        });
+        stat.bytes += bytes;
+        if known {
+            stat.again += bytes;
+        }
+        stat.ns += ns;
+        stat.runs += 1;
+        stat.written |= self.written.load(Ordering::Relaxed);
+    }
+}
+
+/// Logs and clears [`TOP`], per frame; nothing if the switch is off.
+pub(crate) fn refresh_top_line(frames: f64) {
+    if !refresh_top() {
+        return;
+    }
+    let Some(all) = TOP.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return;
+    };
+    let frames = frames.max(1.0);
+    let mut stats: Vec<TopStat> = all.into_values().collect();
+    let total: u64 = stats.iter().map(|s| s.bytes).sum();
+    if total == 0 {
+        return;
+    }
+    let total_ns: u64 = stats.iter().map(|s| s.ns).sum();
+    let mb = |b: u64| b as f64 / 1e6 / frames;
+    let ms = |ns: u64| ns as f64 / 1e6 / frames;
+    let pct = |b: u64| 100.0 * b as f64 / total as f64;
+    const NAMES: [&str; 8] = [
+        "write-combined",
+        "with a card side",
+        "windows",
+        "shaders write it",
+        "view one run no card side",
+        "view one run card side",
+        "view scattered no card side",
+        "view scattered card side",
+    ];
+    let mut class = [(0u64, 0u64); 8];
+    for s in &stats {
+        let mut add = |i: usize| {
+            class[i].0 += s.bytes;
+            class[i].1 += s.ns;
+        };
+        if s.wc {
+            add(0);
+        }
+        if s.card {
+            add(1);
+        }
+        if s.window {
+            add(2);
+        }
+        if s.written {
+            add(3);
+        }
+        if s.view {
+            add(match (s.run, s.card) {
+                (true, false) => 4,
+                (true, true) => 5,
+                (false, false) => 6,
+                (false, true) => 7,
+            });
+        }
+    }
+    let classes: Vec<String> = NAMES
+        .iter()
+        .zip(class)
+        .filter(|(_, (b, _))| *b > 0)
+        .map(|(name, (b, ns))| format!("{name} {:.1} MB ({:.0} %, {:.2} ms)", mb(b), pct(b), ms(ns)))
+        .collect();
+    stats.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    let top: Vec<String> = stats
+        .iter()
+        .take(10)
+        .map(|s| {
+            let mut tags = Vec::new();
+            if s.wc {
+                tags.push("wc");
+            }
+            if s.card {
+                tags.push("card");
+            }
+            if s.window {
+                tags.push("window");
+            }
+            if s.view {
+                tags.push("view");
+            }
+            if s.written {
+                tags.push("shaders-write");
+            }
+            format!(
+                "{:#x}+{:.1}MB [{}] {:.2} MB/frame ({:.0} %), {:.2} ms, {:.0} % pages taken again, {:.0} runs",
+                s.start,
+                s.len as f64 / 1e6,
+                tags.join(","),
+                mb(s.bytes),
+                pct(s.bytes),
+                ms(s.ns),
+                if s.bytes > 0 { 100.0 * s.again as f64 / s.bytes as f64 } else { 0.0 },
+                s.runs as f64 / frames
+            )
+        })
+        .collect();
+    tracing::info!(
+        "refresh by copy, per frame (VICTORY_REFRESH_TOP=1): {:.1} MB in {} copies, {:.2} ms on all threads; by class: {}; largest: {}",
+        mb(total),
+        stats.len(),
+        ms(total_ns),
+        classes.join("; "),
+        top.join(" | ")
+    );
+}
+
 /// Whether all of `[start, start + len)` lies in write-combined title memory
 /// (in one region the title asked for so: regions are hundreds of MB to GB).
 fn is_write_combined(start: u64, len: u64) -> bool {
@@ -7837,6 +7998,17 @@ impl Shadow {
     /// Copies title memory `[from, to)` (inside the buffer) into the copy;
     /// `known`: the copy held it before ([`send_changed`]).
     fn take(&self, from: usize, to: usize, known: bool) -> usize {
+        if refresh_top() {
+            let began = std::time::Instant::now();
+            let n = self.take_counted(from, to, known);
+            self.top_note(from, to, known, began.elapsed().as_nanos() as u64);
+            return n;
+        }
+        self.take_counted(from, to, known)
+    }
+
+    /// [`Shadow::take`] itself.
+    fn take_counted(&self, from: usize, to: usize, known: bool) -> usize {
         thread_local! {
             /// A page of title memory, as read.
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
