@@ -1558,3 +1558,16 @@ vidia (licencas da NVIDIA junto).
 - NOVO no fork (30/11): issues #3674 (memoria do host cresce 0,5 GB/min -> paradas de paging), #3597 (VRAM
   estoura apos ~10 min; shadow card copies 2,98 GB) - combinam com nossas dores de sessao longa; #3409 (carro
   verde solido = os brilhos do #2493).
+
+## H18b - DLSS QUALITY FUNCIONANDO 20261130 01:31 (run 012538)
+- VICTORY_STREAMLINE_DIR=D:\sdk
+vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
+  Super Resolution loaded streamline=2.14.16 ngx=310.9.16"; suportado nesta GPU (driver 621.1).
+- C9 (imagem COMPLETA, geometry shaders rodando) + DLSS quality: mediana 12,9 fps (+59 por cento sobre a C9
+  nativa); BARCO 7,8 -> 14,3 fps (GPU 70,8 -> 12,9 ms: o DLSS renderiza interno menor e o custo do GS cai
+  junto); escritorio 13,5-21. Piscadas do escritorio 0-5 por 10 s. Folha de contatos limpa.
+- PERFIL DE JOGO RECOMENDADO ao jogador (pediu: DLSS ligado): C9/nvidiafork8 + DLSS quality + FG 2x (o que ele
+  salvou no menu) - no barco isso apresenta ~25-28 com a imagem completa.
+- FILA: (1) custo do GS: vigiar/portar o PR #2220 (formas Wave32 - a nossa carta e' de 32 lanes; o GS do #2801
+  emite wave64); (2) portar #1944 (fim do estouro da linha da VRAM em sessoes longas); (3) reportar ao fork o
+  conserto do deadlock da C8 (regra 24, com numeros); (4) A/B do piso no barco.
