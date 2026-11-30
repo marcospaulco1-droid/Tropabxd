@@ -2123,6 +2123,47 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   Descoberto e registrado: as quedas a ~0 fps sao pipelines feitas em jogo em conteudo novo (o livro cresce); a
   cena pesada e' da placa (52-102 ms); a fila de texturas e' atraso da fila com a placa cheia, nao a linha de sala.
 
+## C14 - nvidiafork12 (wt-nvidia-fork12, ramo local/nvidia-rt12) = a C13 + o PR #4493; H64 e H65 (runs 20261130-200220 e 200902, zero falhas)
+- PR #4493 (Paul Hachmang; dois commits, cherry-pick limpo 77ea112be e 460e9390f; so' texture.rs): a textura
+  vigiada sem escrita vista e' conferida a cada 64 quadros em vez de a cada 8, e os turnos de hash espalham por
+  pagina. Tradutor intocado: cache e livro clonados da C13, cache de driver semeado (964 MB) - fila de PSOs pico 0.
+- O PR FAZ O QUE PROMETE NO QUE ELE MEDE: "texture refreshes per frame, all threads" 7,2-8,1 -> 2,6 e 3,1 ms
+  (tools	exrefresh.py; p90 10,6-13,3 -> 8,3); preparo do fio que submete (janela pesada) 33,6-34,8 -> 29,0 e
+  30,9 ms; relay pousando 14,8-16,9 -> 12,7 e 13,4 ms.
+- MAS O FPS NAO APARECEU: 18,1 (H64) e 17,9 (H65) contra 19,1 / 19,2 / 19,6 da C13 - porque as duas runs da
+  C14 calharam com 40-42% DO PC OCUPADO FORA DO JOGO (Chrome), e as tres limpas da C13 com 22-29%. Com o CPU
+  roubado a C14 barato passou o limite para a placa: ocupada 96-97% (C13: 88-90%), tempo das listas 45,0-45,2
+  ms (40,0-40,5), livre 1,6-1,8 ms (5,2-5,4). O par H65 x H66 (mesma carga, 41% e 42%): C14 17,9, C13 17,7.
+- IMAGEM: piscar 4 de 165 (H64) e 6 de 194 (H65) contra 3 de 165 e 7 de 227 (H57, H66): igual; texturas
+  esperando no fim 4.200 (C13: 3,4-4,5 mil). Fica como CANDIDATA: faz menos trabalho; o numero com PC quieto = H67
+  (porta tools\quietgate.py: so' lanca com <= 20% do PC fora do nosso processo).
+
+## H66 - PAR DA H65: a C13 na mesma carga (run 20261130-201422, zero falhas)
+- 17,7 (carga externa 42%; preparo 38,0; placa 40 ms, 88% ocupada; limpo na faixa pesada 16,x). Mostra o custo
+  da carga externa: a mesma arvore que fez 19,1-19,6 com 22-33% faz 17,7 com 42%. Regra 31 em numero.
+
+## C15 - nvidiafork13 (wt-nvidia-fork13, ramo local/nvidia-rt13) = a C14 + o commit 57cde419c do PR #4553 - H68
+- "The title's streaming no longer waits on a host mapping for each page it reads into": as leituras cruas do
+  DirectStorage em vistas dos livros do runtime (VICTORY_SOFT_VIEWS) poem os bytes pela vista da secao (xmem.rs,
+  dstorage.rs; +89/-9; cherry-pick limpo b7f777261). Mira a observacao do jogador das 30/11 20:20: "texturas que
+  carregam durante algumas cutscenes e nao chegam inteiro antes que a cutscene acabe". Cache e livro clonados,
+  driver semeado (981 MB). Par com a H67 pela porta de maquina quieta.
+
+## O QUE O FORK JA SABE SOBRE A NOSSA PAREDE (PR #4553, docs/stuttering/p0-refresh-de-buffers.md, vilaris, 30/11)
+- Outro contribuidor, numa RTX 4070, chegou ao mesmo mapa: "a thread de submissao gasta 50-70 ms por frame, e o
+  maior item e' o refresh das copias de buffers do titulo: 19-31 ms no tempo de parede e 60-124 ms somados entre
+  as threads"; a placa fica 55-64% ociosa ATRAS do fio que submete. "O teto da placa fica em torno de 30 ms, ou
+  ~33 fps sem frame generation."
+- Medicao deles: so' 1,09% do volume ENTREGUE ao update e' gravado (5.641 MiB entregues, 62 gravados por quadro);
+  a decisao leva 77,5% do tempo somado, e 84% da decisao e' a CONSULTA AO WRITE-WATCH (63,7 ms somados por quadro).
+  VICTORY_GUARD_FIRST (ligado por padrao no PR) derrubou o guard de 32-64 para 9-31 ms somados, mas "a parede do
+  refresh (~18 ms)" ficou. Plano deles: H1 reaproveitar a resposta do write-watch; H3 comecar o refresh quando a
+  submissao entra na fila do ASYNC_SUBMIT; rota C: GPU_UPLOAD com BAR redimensionavel (VICTORY_WC_BAR=1,
+  VICTORY_WINDOWS_BAR_MB) - a CPU grava direto na VRAM a 11,3 GB/s. In-place (memoria do titulo visivel a placa)
+  DESCARTADO: leitura de shader a 8,6 GB/s pelo barramento contra 488 na VRAM.
+- Nosso "refreshes 9-15 ms em 37-44 flushes de 6,7-9,5 mil tells, 83-87% deles sem nada a copiar" e' o mesmo
+  fenomeno. E' trabalho de codigo do fork (semanas), nao de switch - e a linha mais promissora para o CPU.
+
 ## A PAREDE HOJE (C13, H57-H63; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
