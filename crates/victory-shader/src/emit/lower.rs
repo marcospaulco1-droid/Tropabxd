@@ -13600,7 +13600,7 @@ impl<'a> Lower<'a> {
                                 let bits = self.s.m.cast(fp, Cast::Bitcast, f, self.s.t.i32);
                                 let v = self.s.m.phi(join, self.s.t.i32);
                                 self.s.m.set_phi(v, vec![(u, ui), (bits, fp)]);
-                                self.write(inst, Reg::V(reg + ch as u8), v, guard);
+                                self.write(inst, Reg::V(reg + ch as u16), v, guard);
                             }
                             return Ok(());
                         }
