@@ -1885,6 +1885,29 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - FRENTE SEGUINTE: copia de volta seletiva sob HW_RT (so' as classes de memoria que o RT le; o autor desligou
   tudo por flicker medio em dxr-1..3: 28-62 piscadas por 1000 quadros, 14 sem) - hoje copia tudo.
 
+## H49 - COPIA DE VOLTA SELETIVA SOB RT POR HARDWARE: CONFIRMADA (run 20261130-163222, zero falhas)
+- VICTORY_WC_NO_BACK_HW=1 (591038736: as escritas write-combined ficam na placa tambem sob HW_RT). O switch
+  pegou: 32.289 MB deixados na placa (H48: 0); 55 passes de hash sobre 292 pedacos (H48: 108 sobre 822; C11:
+  56 sobre 244); aterrissagem 22,0 ms (H48: 36,3; C11: 17,5).
+- TERMOS (tools	erms.py): copia de volta 29,7 -> 11,1 ms; espera de GPU 1,5; mediana 17,1 (H48 16,9; C11 17,5).
+  Escritorio 22,3 (H48 22,0; C11 24,1). PISCAR: 1 quadro em 146 (C11 3 em 154), zero quedas de luz - o
+  flicker DXR que o autor mediu (28-62 por 1000 quadros) NAO apareceu na nossa configuracao, nesta medida
+  (gravacao a 10 fps: uma alternancia quadro a quadro pode escapar - confirmar com captura da diag antes de
+  adotar como padrao).
+- BALANCO: a C12 com RT por hardware + copia seletiva EMPATA com a C11, sobre o main de 30/11.
+- O QUE RESTA: o preparo (34,5 ms; C11 31,8). Composicao: refreshes 13-15 ms em 42 flushes de 8,6-9,6 mil
+  tells (C11: 24 flushes de 5,8 mil - cada tell custa menos aqui, ~1,5 us contra ~2,4, mas ha 1,5x mais);
+  "um de cada vez antes de escritas de shader" ~296 por quadro (C11: 8) - refreshes seriais na thread de
+  submissao, a entender. p90 do escritorio 216 ms (C11 54).
+
+## H50 - EM VOO: SALA PARA AS TEXTURAS (VICTORY_POOL_SMALL=1 sobre a base da H49)
+- Fundamento (retrato da placa no fim da H49): 14.593 de 14.891 MB; blocos do pool de texturas 4.224 MB com
+  1.596 MB livres por dentro; alvos do host 2.862 MB; copias na placa de buffers do titulo 3.542 MB;
+  3.353 texturas esperando sala, 100.216 passadas por nao mapeadas. O launcher do fork (30/11): com
+  POOL_SMALL=1 os blocos va~o de 3,9 para 2,8 GB. Eu tinha posto 0 pela nota mais antiga do `victory play`
+  ("com ele as arvores piscavam", 28/11). Criterio: esperando cai, blocos caem, FPS nao piora, arvores firmes.
+
+
 ## PERGUNTA DO JOGADOR (30/11 16:20): "em algum PR resolveu carregar texturas antes?"
 - SHADERS/PIPELINES: o mecanismo existe (victory warm / preload, PIPELINE_BOOK); aquecemos a lista da abertura
   (3.112) e as primeiras runs de cada traducao ainda compilam no jogo (85-87 shaders, fila de PSOs 23-41);

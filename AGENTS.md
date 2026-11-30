@@ -46,6 +46,8 @@ Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RT
 | O que falta trazer dos forks | `upstream.ps1` → `docs\UPSTREAM.md`, `docs\UPSTREAM-LOG.md`, `runs\state\upstream-backlog.json` |
 | Estado gerado | `state.ps1` → `docs\STATE.md` |
 | Análise de uma run | `analyze.ps1 -Run <pasta>` → `analysis.txt` (tempo por frame, draws descartados por motivo, sistema) |
+| Resumo de uma run num comando | `python tools\runcheck.py <run>...`: veredito e falhas, os termos do quadro por faixa de draws (`tools\terms.py` — preparo, espera de GPU, cópia de volta, cada coluna com o nome no script), texturas esperando sala, a memória da placa por tipo, o piscar da gravação de tela (`tools\flicker.py --pasta`) e a folha de contatos (`runs\<run>\folha.png`). Rodar depois de toda run de jogo com gravação |
+| Gravação de tela | `python tools\screenrec.py --out runs\<run>\screenrec --depois 35 --segundos 150 --fps 10 --escala 0.5 --afinidade 0xC00` — acha so' o `victory.exe` com a janela do jogo (o título roda dentro dele; o primeiro victory.exe é o da pré-compilação) |
 | Amostrador do sistema | `sysmon.ps1` → `runs\<run>\sys.csv` (CPU, RAM, GPU, VRAM a cada 2 s) |
 | Histórico | `runs\history.csv`, uma pasta por run em `runs\` |
 | Pipelines pulados em toda run | `skip_pipelines.txt` (hash + evidência por linha) |
