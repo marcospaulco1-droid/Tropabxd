@@ -1836,6 +1836,63 @@ fn held_left_out(what: &str, dst: This, src: This) {
 /// Texture to texture on the GPU; buffer to texture through an upload
 /// buffer filled at submission. Texture to buffer (read back) is not done
 /// yet.
+/// A copy location as the host takes it: type 0 with a subresource index, or
+/// a placed footprint on a buffer. A texture's location whose type word is
+/// neither (past 1, or a footprint on a texture) is refused: at the call by
+/// the debug layer, at the list's close by the card's driver (`Close`
+/// 0x80070057, the runs that ended at 64-133 s of the world; the tail of the
+/// last one, run 132848: two 9-level chains copied from levels 3 to 11, the
+/// level written where the type goes, 0 to 8). There the word is what the
+/// title meant for the index: a subresource of the texture's, it is taken
+/// for one; anything else, `None`, and the copy is left out (said once).
+#[cfg(windows)]
+fn typed(l: CopyLocation) -> Option<CopyLocation> {
+    const FOOTPRINT: u32 = 1;
+    let on_texture = crate::resource::host_resource(l.resource);
+    if l.kind <= FOOTPRINT && !(l.kind == FOOTPRINT && on_texture.is_some()) {
+        return Some(l);
+    }
+    let Some(texture) = on_texture else {
+        untyped(l, true, None);
+        return None;
+    };
+    // SAFETY: a live texture.
+    let d = unsafe { texture.GetDesc() };
+    let subs = u64::from(d.MipLevels) * u64::from(d.DepthOrArraySize);
+    if u64::from(l.kind) >= subs {
+        untyped(l, true, Some((d.Width, d.Height, d.MipLevels, d.DepthOrArraySize)));
+        return None;
+    }
+    untyped(l, false, None);
+    let mut typed = l;
+    typed.kind = 0;
+    typed.footprint.offset = u64::from(l.kind);
+    Some(typed)
+}
+
+/// [`typed`]: the location that was not one, whether the copy was left out,
+/// and its texture's size, mips and layers when it was.
+#[cfg(windows)]
+fn untyped(l: CopyLocation, left_out: bool, texture: Option<(u64, u32, u16, u16)>) {
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static LEFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if left_out {
+        LEFT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    if n <= 8 || n.is_multiple_of(4096) {
+        tracing::warn!(
+            so_far = n,
+            left_out = LEFT.load(std::sync::atomic::Ordering::Relaxed),
+            resource = ?l.resource,
+            type_word = l.kind,
+            index = l.footprint.offset,
+            texture = ?texture,
+            "a texture copy's location had no type where the type goes: the word is taken for the subresource, or the copy is left out"
+        );
+    }
+}
+
 extern "system" fn copy_texture_region(
     this: This,
     dst: *const CopyLocation,
@@ -1862,6 +1919,10 @@ extern "system" fn copy_texture_region(
         };
         // The host copies' subresources ([`held_sub`]); `dst` and `src` keep
         // the title's, which the placed twins and the bakes below read.
+        // (A texture's location whose type word is no type: [`typed`].)
+        let (Some(dst), Some(src)) = (typed(dst), typed(src)) else {
+            return;
+        };
         let host_at = |l: &CopyLocation| {
             if l.kind == FOOTPRINT {
                 Some(l.footprint.offset)
