@@ -2167,11 +2167,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
             // line. The 72% setting is unchanged; this only reserves headroom
             // inside it.
             let line = room_line(budget).saturating_sub(face_headroom_bytes());
-            let credited = used.saturating_sub(crate::pool::texture_room())
-                + crate::shadow::card_room_kept()
-                + crate::shadow::arena_room_kept()
-                + targets_room_kept(memory)
-                < line;
+            let credited = queue_use(memory, used) < line;
             // The card's memory in use as the system counts it, with what
             // lies free in texture blocks (`VICTORY_ROOM_REAL`, on by default;
             // `=0` as before). Ported from readmet3xt-lab/foxhound commit
@@ -2200,6 +2196,24 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         }
         None => filled < WITHOUT_BUDGET,
     }
+}
+
+/// The card's memory in use as the texture queue counts it ([`room`]) and
+/// slot eviction with it ([`slot_evict`]): `used` as the system says, less
+/// what lies free in texture blocks, plus what is kept for card copies of
+/// title buffers, for the arenas of the RT, and for render targets
+/// (PR #3848, Trillazill: eviction counted less than the queue and never
+/// started where the queue said there was no room, and the textures waiting
+/// for it flickered).
+#[cfg(windows)]
+fn queue_use(memory: Option<[u64; 4]>, used: u64) -> u64 {
+    counted_use(used, crate::pool::texture_room(), crate::shadow::card_room_kept() + crate::shadow::arena_room_kept() + targets_room_kept(memory))
+}
+
+/// [`queue_use`] from its parts.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn counted_use(used: u64, free_in_blocks: u64, kept: u64) -> u64 {
+    used.saturating_sub(free_in_blocks) + kept
 }
 
 /// How near its budget the card's memory in use may come before
@@ -3777,7 +3791,16 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
             let line_pct = (room_eff * 100 / budget.max(1)).clamp(50, 97);
             let high = high.min(line_pct);
             let low = low.min(high.saturating_sub(6).max(40));
-            let used = used.saturating_sub(crate::pool::texture_room());
+            // (PR #3848: a eviccao conta como a fila conta, para comecar onde a fila
+            // ja recusa; VICTORY_SLOT_EVICT_KEPT=0 volta a contagem antiga.)
+            let used = if crate::switch::on("VICTORY_SLOT_EVICT_KEPT") {
+                used.saturating_sub(crate::pool::texture_room())
+                    + crate::shadow::card_room_kept()
+                    + crate::shadow::arena_room_kept()
+                    + targets_room_kept(Some([budget, used, 0, 0]))
+            } else {
+                used.saturating_sub(crate::pool::texture_room())
+            };
             let cap = if over_budget { cap.max(768 << 20) } else { cap };
             let (on, need) = slot_plan(EVICTING.load(Relaxed), budget, used, high, low, cap);
             EVICTING.store(on, Relaxed);
