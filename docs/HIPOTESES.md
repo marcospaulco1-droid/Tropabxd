@@ -1697,3 +1697,13 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   sobra e a fila esperando sala (#3829) - o porto do #3848 (contagem unica) esta commitado na C10 e o teste
   com a eviccao ON (H27, 20 piscadas) ainda perde para a eviccao OFF (11): a fila de adocao decide com mais
   runs. AS CUTSCENES: o ritmo e do titulo; TEXTURE_CATCHUP=1 e a proxima coisa testavel.
+
+## C11 - A ARVORE COMPLETA NA LINHAGEM ESTAVEL + CATCHUP 20261130 10:05 (run 095947)
+- C11 (nvidiafork9 = C10 + GS #2801): 25.985 traduzidos, 0 RECUSAS tambem na linhagem estavel (a meta dos 195
+  zerada em ambas as arvores); biblioteca aquecida (393 s); ZERO 0x80070057.
+- COM TEXTURE_CATCHUP=1 (pedido do jogador: texturas carregando durante as cutscenes): mediana 17,1 fps
+  (C10 nativa: 15,2; C6: 16,4 - a melhor mediana NATIVA de todas); barco 17,5 (o melhor do barco); escritorio
+  22,4; piscadas do escritorio 16 (H26b tinha 11 - dentro da variância). Stable 261 s, 5.057 quadros.
+- LEITURA: o catch-up custa pouco e ajuda o carregamento (a conferencia de QUANTAS texturas chegam antes
+  precisa da comparacao de quadros das cutscenes - os 296 quadros de cutscene desta run vs as da C10-1).
+  ADOPTAR TEXTURE_CATCHUP=1 no ambiente da nvidiafork9 se a conferencia de cutscene confirmar.
