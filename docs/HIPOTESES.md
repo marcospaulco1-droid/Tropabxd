@@ -2164,6 +2164,32 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - Nosso "refreshes 9-15 ms em 37-44 flushes de 6,7-9,5 mil tells, 83-87% deles sem nada a copiar" e' o mesmo
   fenomeno. E' trabalho de codigo do fork (semanas), nao de switch - e a linha mais promissora para o CPU.
 
+## H67 - A C14 COM O PC QUIETO (run 20261130-202907, zero falhas, 263 s): CONFIRMADA - 20,8 FPS
+- Pela porta (tools\quietgate.py; 26% do PC ocupado fora do jogo durante a run). Mediana 20,8 (52 amostras); por
+  faixa: 25,7 / 19,2 / 20,2. A C13 com 22% (H57) fez 19,6 (24,8 / 18,3 / 19,7 / 18,0); a C12 fez 18,8 / 17,9 / 18,3 /
+  18,2; a C11 17,5. +1,2 fps sobre a C13, +2,5 sobre a media da C12.
+- TERMOS (mediana de todas as amostras): quadro 48,0 ms = preparo 23,2 (C13: 29,3) + copia de volta 9,9 + espera de
+  GPU 3,4 + texturas 1,3 + resto 10,1. Refresco de texturas 2,4 ms (7,4). Piscar 5 de 182 (H57: 3 de 165).
+- CRITERIO cumprido (>= 19,6 e preparo <= 31). O JOGAR-C14.bat abre este ambiente (base: a run 202907).
+
+## H68 - C15 = C14 + STREAMING DO DIRECTSTORAGE (run 20261130-203521, zero falhas, 258 s): 20,5 COM O CHROME A 42%
+- Passou pela porta, mas o Chrome voltou no meio (42% do PC fora do jogo). Ainda assim 20,5 (50 amostras): a C13 na
+  mesma carga fez 17,7 e a C14 17,9. Nao e' par limpo - a cena tambem difere (16 amostras em 4-9 mil draws contra
+  24 na H67; "resto" 17,6 nessa faixa: os fios do jogo roubados). O ganho de fps e' PLAUSIVEL, nao medido.
+- TEXTURAS (a pergunta do jogador): enviadas aos 40 s / 80 s / 120 s: C14 54,4 mil / 88,5 mil / 110,2 mil; C15 51,4
+  / 89,7 / 112,8 - IGUAL. "Passadas por paginas nao mapeadas": C14 31,5 mil / 36,7 mil / 38,7 mil; C15 20,3 mil /
+  24,4 mil / 26,6 mil - UM TERCO MENOS do 30o segundo em diante: a memoria das texturas fica disponivel antes (e' o
+  que o commit promete), mas o ENVIO nao sobe: o limite do envio esta' em outro lugar (sala na placa e a propria
+  fila). Fica na C15: e' strictamente melhor na parte que mudou.
+
+## C16 - nvidiafork14 (wt-nvidia-fork14, ramo local/nvidia-rt14) = a C15 + PR #4242 + PR #4454 - H69
+- PR #4242 (Lyrnc; cherry-picks limpos 9346621e4 e a86726685; o commit de testes 3e831b007 nao aplica - so' testes):
+  "copias de buffers do titulo ganhavam um lado na memoria da placa ate 97% do orcamento, por cima da linha da fila
+  de texturas; janelas e arenas ja' param nessa linha (#971); agora as copias tambem". PR #4454 (8f0795e39): sem
+  varredura completa dos pools no primeiro envio. O PR #4199 (3 commits) nao aplicou por conflito.
+- E' a explicacao da H52 (o teto das copias por CARD_BUFFERS_MB nao moveu a fila: as copias nao obedeciam a linha) e
+  da placa a 98,6% com 3,8-4,4 GB de copias e 5-9 mil texturas esperando. Criterio na nota da H69.
+
 ## A PAREDE HOJE (C13, H57-H63; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
