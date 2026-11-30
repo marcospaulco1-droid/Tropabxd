@@ -1470,3 +1470,35 @@ FALTA: aquecimento total da C3 (85 mil, ~35 min) e as runs.
   (CBV_ROOT/CARD, PAGE_STAMPS, LIST_VIEWS, THIN_ACTIVE, HDR10, teleport, XMA/APU acelerados); imports em uniao.
   Ainda em costura (agente + cargo check). CBV_ROOT muda a chave do cache: pre-compilar e aquecer de novo quando
   costurar.
+
+## PERFIL DE JOGO DO JOGADOR - SALVO PELO MENU F1 NA RUN 204836 (29/11 20:54)
+- Arquivo victory-settings.txt do menu: VICTORY_ADVISOR=0, MENU_DLSS=quality, MENU_FRAMEGEN=2,
+  MENU_FG_TYPE=dlss, MENU_RES=1080to1440. Ou seja: para JOGAR o jogador quer 1080p interno -> 1440p,
+  DLSS Quality e FG 2x. MEDICAO continua nativa sem FG (regra 16c); o perfil de uso e' esse.
+
+## MAIN DO FORK 29/11 ~19:51 LOCAL: LEVA DE PERF MERGEADA
+- 41adb5516 (diag compila de novo) + merges: #2607 remap-queue-cursor-and-compaction, #2116 small-copy-zen2,
+  #2509 perf/parallel-small-host-copies, #2530 perf-shadow-refresh-hotpath, #2604 perf-single-pass-ask-once.
+  Tudo lado CPU (nosso gargalo). PLANO: validar fork6 (#3102) primeiro; o main novo entra na arvore seguinte
+  (uma variavel por vez).
+- #2493 ganhou teste de terceiro em RTX 3060 Ti; #3271 novo relato de sistema. Sem fix ainda para os brilhos.
+
+## C7 (nvidiafork7) - NAO E' VITORIA 20261129 21:10 (run 210354)
+- C7 = C6 + main novo (41adb5516: shadow refresh hotpath, single-pass-ask-once, parallel small host copies, remap
+  queue + compaction, coalesce written pages, fault ask spin backoff, split write watch) por merge LIMPO (0
+  conflitos; tradutor intacto, biblioteca da C6 reusada). Mediana 12,8 fps.
+- Fase a fase: escritorio 23,1 -> 22,3 (preparo igual 27); BARCO com draws casados (4.108 vs 4.120): 16,6 -> 13,2
+  fps, GPU 7,9 -> 16,9 ms, volta 13,9 -> 20,0 ms. A leva de perf do main PIORA neste PC/cena. C6 segue a base; C7
+  estacionada (ramo local/nvidia-rt7 guardado).
+- PADRAO SUSPEITO que motivou a H16d: todas as runs COM o piso 0,25 mostram GPU alta no barco (13-29 ms); a unica
+  sem piso (195604) deu 7,5-7,9. A/B limpo em curso (211522).
+
+## H16d - INCONCLUSIVA POR QUEBRA (runs 211522 e 211929): O BUG DA LINHA DA VRAM E' PROBABILISTICO
+- A/B do piso (mesma arvore, piso 0): as DUAS runs quebraram no 0x80070057 depois de "admitted just over the room
+  line" (quadros 2279 e 2471) - a segunda COM o spill ativo. O spill (TEXTURES_IN_PC) REDUZ mas nao elimina; as
+  runs sobreviventes de hoje (195604, 200840, 204836) passaram dos 4.700 quadros ou acabaram no menu.
+- A pergunta "o piso custa GPU no barco?" fica ABERTA (as runs morreram antes do barco). O piso fica: e' o que mata
+  o piscar do escritorio.
+- CONserto real por portar: PR #1944 do fork (8 GB: sem first uploads acima do orcamento, render targets residentes
+  primeiro) ou #2493 (nivel pequeno quando a placa enche). Enquanto isso, mitigacao possivel: baixar
+  VICTORY_TEXTURE_ROOM_PERCENT (86 no perfil) para deixar mais sala - a testar.
