@@ -524,6 +524,19 @@ impl Own {
                 && (!copy.runs.is_empty() || copy.pairs.1 > 0)
             {
                 last.push(transition(&shadow.buffer, was, read));
+            } else if let Some(was) = state
+                && !hashed
+                && !looked(shadow)
+                && !copy.runs.is_empty()
+            {
+                // (0x80070057 fix, debug layer of 20261130-090348: 4,740
+                // warnings - a plain copy left the buffer in COPY_DEST and the
+                // draws of the same batch read it by root SRV, invalid
+                // mid-batch, until a batch closed in that state and the driver
+                // refused. Back to COMMON: the later binds re-promote it, as
+                // they did before the copy. Held ones (upcheck) stay as the
+                // holder expects; hashed ones keep their read transition.)
+                last.push(transition(&shadow.buffer, was, D3D12_RESOURCE_STATE_COMMON));
             }
         }
         // SAFETY: the caller's; live objects.
