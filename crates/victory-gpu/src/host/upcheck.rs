@@ -211,7 +211,10 @@ pub(super) fn record(
 }
 
 impl Looks {
-    /// Whether `shadow` was looked at: it is left in `COPY_DEST`.
+    /// Whether `shadow` was looked at: the looks leave it in `COPY_DEST`
+    /// (for the sends, recorded after them in the same list); the sends
+    /// return it to `COMMON`, so the call's later binds promote it (0x80070057,
+    /// the 13,936 of the 20261130-093046 census).
     pub(super) fn hold(&self, shadow: &Shadow) -> bool {
         self.of.iter().any(|(s, _)| s.id() == shadow.id())
     }

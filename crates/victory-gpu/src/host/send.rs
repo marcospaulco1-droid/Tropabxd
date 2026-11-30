@@ -1030,7 +1030,8 @@ impl Own {
 
     /// Records the sends into `list`; the copies that `looked` says are in
     /// `COPY_DEST`, the others in the common state. Those with a "before" are
-    /// left readable by compute shaders.
+    /// left readable by compute shaders; the others return to `COMMON` (the
+    /// call's later binds promote them; 0x80070057).
     ///
     /// # Safety
     /// An open list of ours, whose compute state is set anew behind this.
@@ -1069,16 +1070,19 @@ impl Own {
                 last.push(transition(&shadow.buffer, was, read));
             } else if let Some(was) = state
                 && !hashed
-                && !looked(shadow)
-                && !copy.runs.is_empty()
             {
                 // (0x80070057 fix, debug layer of 20261130-090348: 4,740
-                // warnings - a plain copy left the buffer in COPY_DEST and the
-                // draws of the same batch read it by root SRV, invalid
-                // mid-batch, until a batch closed in that state and the driver
-                // refused. Back to COMMON: the later binds re-promote it, as
-                // they did before the copy. Held ones (upcheck) stay as the
-                // holder expects; hashed ones keep their read transition.)
+                // warnings - a copy left the buffer in COPY_DEST and the draws
+                // of the same call read it by root SRV, invalid mid-batch,
+                // until a batch closed in that state and the driver refused.
+                // The census of 20261130-093046: with the plain copies back in
+                // COMMON, 13,936 warnings of the same class stayed - the ones
+                // the up-check looked at (left in COPY_DEST for the sends,
+                // which are recorded here, before the call's end) and the
+                // pairs' dispatches (left in UNORDERED_ACCESS). The call's
+                // lists - the title's binds - expect COMMON: a bind promotes
+                // it, as it did before the copy. Hashed ones keep their read
+                // transition (the hash passes and the compare read them).)
                 last.push(transition(&shadow.buffer, was, D3D12_RESOURCE_STATE_COMMON));
             }
         }
