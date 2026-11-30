@@ -4517,7 +4517,20 @@ fn writable_subranges(start: u64, len: u64) -> Option<Vec<(u64, u64)>> {
 ///   see what shaders wrote through title memory.
 fn wc_no_back() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !crate::hwrt::requested() && std::env::var_os("VICTORY_WC_NO_BACK").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        // (`VICTORY_WC_NO_BACK_HW=1`: under hardware ray tracing all the same, as an experiment.
+        // The main keeps every shader write coming back there: with writes left on the card
+        // the DXR lighting swapped between two states every frame on the author's runs
+        // (dxr-1..3: 28-62 blinks per 1000 frames, 14 without). Measured here 30/11: with
+        // everything coming back the landing thread is 36 ms a frame against 17 (C11), 108
+        // hash passes over 822 pieces against 56 over 244 - the write-combined writes.)
+        let asked = std::env::var_os("VICTORY_WC_NO_BACK").is_some_and(|v| v == "1");
+        let under_hw = std::env::var_os("VICTORY_WC_NO_BACK_HW").is_some_and(|v| v == "1");
+        if under_hw && crate::hwrt::requested() {
+            tracing::warn!("VICTORY_WC_NO_BACK_HW=1: write-combined shader writes stay on the card under hardware ray tracing (the main copies them all back: DXR lighting flickered on its runs)");
+        }
+        asked && (!crate::hwrt::requested() || under_hw)
+    })
 }
 
 /// With `VICTORY_UNIFIED_BACK`: whether the write-combined size rule takes
