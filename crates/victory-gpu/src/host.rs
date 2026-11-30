@@ -94,22 +94,19 @@ fn retired_shard() -> &'static Mutex<std::collections::VecDeque<(u64, Retired)>>
     thread_local! {
         static INDEX: usize = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & (RETIRED_SHARDS - 1);
     }
-    &RETIRED[INDEX.with(|&i| i)]
+    &RETIRED[INDEX.try_with(|&i| i).unwrap_or(0)]
 }
 /// Submissions started and finished (waited for).
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// A retired object, dropped on whatever thread finishes the submission.
+/// A retired object, dropped on the background reaper once its submission has finished.
 #[allow(dead_code)]
 enum Retired {
-    Any(Box<dyn std::any::Any>),
+    Any(Box<dyn Send>),
     /// What a descriptor slot showed: 20,000 a frame, without a box each.
     Resource(ID3D12Resource),
 }
-// SAFETY: what is retired is D3D12 objects (free-threaded) and the
-// reference-counted wrappers holding them, dropped once.
-unsafe impl Send for Retired {}
 
 /// Milliseconds since the first call.
 pub(crate) fn now_ms() -> u64 {
@@ -896,40 +893,241 @@ fn idle_reclaim() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_IDLE_RECLAIM").is_none_or(|v| v != "0"))
 }
 
-/// Once a second, before a submission starts: lets go of what nothing
-/// names any more (copies of windows of title memory, staging buffers,
-/// host copies of textures the title fills).
-/// `VICTORY_SWEEP=0` keeps everything, as before.
-fn sweep() {
-    // The in-place probe and census, if asked for (`VICTORY_INPLACE_PROBE`).
-    crate::inplace::tick();
+#[cfg(test)]
+static TEST_REAPER_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn reaper_enabled_from(var: Option<&std::ffi::OsStr>) -> bool {
+    var.is_none_or(|v| v != "0")
+}
+
+fn reaper_on() -> bool {
+    #[cfg(test)]
+    match TEST_REAPER_MODE.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP").is_none_or(|v| v != "0")) {
+    *ON.get_or_init(|| reaper_enabled_from(std::env::var_os("VICTORY_REAPER").as_deref()))
+}
+
+thread_local! {
+    static ON_REAPER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Drops `value` on the dedicated `"victory-reaper"` background thread so
+/// D3D12 COM `Release()` and WDDM `dxgkrnl.sys` unmap/unpin work never stall
+/// the submitting, relay, or sweep threads (`VICTORY_REAPER=0` opts out).
+pub(crate) fn reap<T: Send + 'static>(value: T) {
+    if !reaper_on() || ON_REAPER.try_with(|c| c.get()).unwrap_or(true) {
+        drop(value);
         return;
     }
-    let mut reclaimed_request = false;
-    if crate::draw::take_idle_reclaim_request() {
-        crate::resource::let_go_idle();
-        reclaimed_request = true;
+    static TX: OnceLock<std::sync::mpsc::Sender<Box<dyn Send>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn Send>>();
+        let _ = std::thread::Builder::new()
+            .name("victory-reaper".into())
+            .spawn(move || {
+                use windows_sys::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                };
+                // SAFETY: lowers our own background reaper thread's priority so
+                // kernel unpin/destroy calls never preempt render or relay threads.
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+                let _ = ON_REAPER.try_with(|c| c.set(true));
+                while let Ok(item) = rx.recv() {
+                    drop(item);
+                }
+            });
+        tx
+    });
+    if let Err(err) = tx.send(Box::new(value)) {
+        drop(err.0);
     }
-    // Slot eviction chosen off this thread since the last sweep: carried out
-    // here, at every submission's sweep (`VICTORY_SLOT_EVICT_ASIDE`).
-    crate::resource::slot_evict_ready();
+}
+
+#[cfg(test)]
+static TEST_ASYNC_SWEEP_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn async_sweep_from(var: Option<&std::ffi::OsStr>) -> bool {
+    var.is_none_or(|v| v != "0")
+}
+
+fn async_sweep() -> bool {
+    #[cfg(test)]
+    match TEST_ASYNC_SWEEP_MODE.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| async_sweep_from(std::env::var_os("VICTORY_ASYNC_SWEEP").as_deref()))
+}
+
+fn sweep_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP").is_none_or(|v| v != "0"))
+}
+
+fn claim_sweep_window() -> bool {
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
-    if now < last + 1000
-        || LAST
+    now >= last + 1000
+        && LAST
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-    {
+            .is_ok()
+}
+
+const SWEEP_FULL: u8 = 1;
+const SWEEP_IDLE_RECLAIM: u8 = 2;
+
+struct SweepWorker {
+    pending: std::sync::atomic::AtomicU8,
+    wake: (Mutex<()>, std::sync::Condvar),
+    #[cfg(test)]
+    completed: (Mutex<(u64, String)>, std::sync::Condvar),
+}
+
+fn sweep_worker_state() -> &'static SweepWorker {
+    static STATE: OnceLock<SweepWorker> = OnceLock::new();
+    STATE.get_or_init(|| SweepWorker {
+        pending: std::sync::atomic::AtomicU8::new(0),
+        wake: (Mutex::new(()), std::sync::Condvar::new()),
+        #[cfg(test)]
+        completed: (Mutex::new((0, String::new())), std::sync::Condvar::new()),
+    })
+}
+
+fn request_sweep_work(flags: u8) {
+    static SPAWNED: OnceLock<bool> = OnceLock::new();
+    let state = sweep_worker_state();
+    let ok = *SPAWNED.get_or_init(|| {
+        std::thread::Builder::new()
+            .name("victory-sweep".into())
+            .spawn(move || {
+                use windows_sys::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                };
+                // SAFETY: lowers our own background sweep thread's priority so
+                // periodic reclamation and late-window promotion never stall frames.
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+                loop {
+                    let mut work = state.pending.swap(0, Ordering::AcqRel);
+                    if work == 0 {
+                        let mut guard = state.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            work = state.pending.swap(0, Ordering::AcqRel);
+                            if work != 0 {
+                                break;
+                            }
+                            guard = state.wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
+                    if (work & SWEEP_FULL) != 0 {
+                        run_sweep();
+                    } else if (work & SWEEP_IDLE_RECLAIM) != 0 {
+                        crate::resource::let_go_idle();
+                    }
+                    #[cfg(test)]
+                    {
+                        let thread_name = std::thread::current().name().unwrap_or("").to_owned();
+                        let mut done = state.completed.0.lock().unwrap_or_else(|e| e.into_inner());
+                        done.0 += 1;
+                        done.1 = thread_name;
+                        state.completed.1.notify_all();
+                    }
+                }
+            })
+            .is_ok()
+    });
+    if !ok {
+        if (flags & SWEEP_FULL) != 0 {
+            run_sweep();
+        } else if (flags & SWEEP_IDLE_RECLAIM) != 0 {
+            crate::resource::let_go_idle();
+        }
         return;
     }
+    if state.pending.fetch_or(flags, Ordering::AcqRel) == 0 {
+        // Synchronize with `state.wake.0` (held by `"victory-sweep"` only while
+        // checking `pending` right before parking, never during `run_sweep`).
+        drop(state.wake.0.lock().unwrap_or_else(|e| e.into_inner()));
+        state.wake.1.notify_one();
+    }
+}
+
+/// Wakes the `"victory-sweep"` background thread to run [`run_sweep`] off the
+/// submitting thread, falling back to a synchronous run if spawning failed.
+fn request_sweep() {
+    request_sweep_work(SWEEP_FULL);
+}
+
+/// Once a second: lets go of what nothing names any more (copies of windows of
+/// title memory, staging buffers, host copies of textures the title fills).
+/// Runs asynchronously on `"victory-sweep"` unless `VICTORY_ASYNC_SWEEP=0` or
+/// `VICTORY_UPCOPY_CHECK=1`. `VICTORY_SWEEP=0` keeps everything, as before.
+fn sweep() {
+    let enabled = sweep_enabled();
+    if !enabled && crate::inplace::level() == 0 && crate::inplace::probe_level() == 0 {
+        return;
+    }
+    if enabled {
+        // Slot eviction chosen off this thread since the last sweep: carried out
+        // here, at every submission's sweep (`VICTORY_SLOT_EVICT_ASIDE`).
+        crate::resource::slot_evict_ready();
+    }
+    let reclaim = enabled && crate::draw::take_idle_reclaim_request();
+    let full = claim_sweep_window();
+    if !full && !reclaim {
+        return;
+    }
+    if async_sweep() && !upcheck::on() {
+        if full {
+            request_sweep();
+        } else {
+            request_sweep_work(SWEEP_IDLE_RECLAIM);
+        }
+    } else if full {
+        run_sweep();
+    } else {
+        crate::resource::let_go_idle();
+    }
+}
+
+/// Synchronous [`sweep`] for diagnostic paths (`VICTORY_UPCOPY_CHECK=1` or
+/// settled `VICTORY_SWEEP_AHEAD=0`) that require the card to stay at rest
+/// while the sweep runs.
+fn sweep_sync() {
+    let enabled = sweep_enabled();
+    if !enabled && crate::inplace::level() == 0 && crate::inplace::probe_level() == 0 {
+        return;
+    }
+    if enabled {
+        crate::resource::slot_evict_ready();
+    }
+    let reclaim = enabled && crate::draw::take_idle_reclaim_request();
+    if claim_sweep_window() {
+        run_sweep();
+    } else if reclaim {
+        crate::resource::let_go_idle();
+    }
+}
+
+fn run_sweep() {
+    // The in-place probe and census, if asked for (`VICTORY_INPLACE_PROBE`).
+    crate::inplace::tick();
+    if !sweep_enabled() {
+        return;
+    }
+    let _ = crate::draw::take_idle_reclaim_request();
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
     // (Every sweep: the send memory in use lately, which its trim keeps.)
     send::tick();
+    let now = now_ms();
     let pressured = crate::residency::pressured();
     if pressured {
         if idle_reclaim() {
@@ -949,9 +1147,7 @@ fn sweep() {
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle();
     crate::texture::let_go_idle();
-    if !reclaimed_request {
-        crate::resource::let_go_idle();
-    }
+    crate::resource::let_go_idle();
 }
 
 /// Once a second at info: the process's committed memory and the card's
@@ -986,14 +1182,14 @@ pub(crate) fn submissions() -> (u64, u64) {
 }
 
 /// Drops `object` once every submission running now has finished: at once
-/// if none is.
-pub(crate) fn retire<T: 'static>(object: T) {
+/// (on `"victory-reaper"`) if none is.
+pub(crate) fn retire<T: Send + 'static>(object: T) {
     // (Those the title made and the host has not begun get the next numbers.)
     let queued = crate::queue::queued();
     let started = STARTED.load(Ordering::Acquire) + queued;
     if bury_lag() == 0 && started <= FINISHED.load(Ordering::Acquire) {
         RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
-        drop(object);
+        reap(object);
         return;
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
@@ -1009,7 +1205,7 @@ pub(crate) fn retire_resource(object: ID3D12Resource) {
     let started = STARTED.load(Ordering::Acquire) + queued;
     if bury_lag() == 0 && started <= FINISHED.load(Ordering::Acquire) {
         RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
-        drop(object);
+        reap(object);
         return;
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
@@ -1033,41 +1229,9 @@ fn bury_lag() -> u64 {
     })
 }
 
-struct BuryPool {
-    queue: Mutex<std::collections::VecDeque<Vec<(u64, Retired)>>>,
-    ready: std::sync::Condvar,
-}
-
-fn bury_pool() -> Option<&'static BuryPool> {
-    static POOL: OnceLock<Option<&'static BuryPool>> = OnceLock::new();
-    *POOL.get_or_init(|| {
-        let pool: &'static BuryPool = Box::leak(Box::new(BuryPool {
-            queue: Mutex::new(std::collections::VecDeque::new()),
-            ready: std::sync::Condvar::new(),
-        }));
-        std::thread::Builder::new()
-            .name("victory-bury".into())
-            .spawn(move || {
-                loop {
-                    let batch = {
-                        let mut q = pool.queue.lock().unwrap_or_else(|e| e.into_inner());
-                        while q.is_empty() {
-                            q = pool.ready.wait(q).unwrap_or_else(|e| e.into_inner());
-                        }
-                        q.pop_front()
-                    };
-                    drop(batch);
-                }
-            })
-            .ok()
-            .map(|_| pool)
-    })
-}
-
 /// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
 /// numbers come in order within each thread's shard.
 fn bury(finished: u64) {
-    const MAX_PENDING_BATCHES: usize = 64;
     uav_pool::drain_retired_uavs(finished);
     let finished = finished.saturating_sub(bury_lag());
     let timing = relay_timing().then(Instant::now);
@@ -1087,20 +1251,11 @@ fn bury(finished: u64) {
     if done.is_empty() && timing.is_none() {
         return;
     }
-    if timing.is_none()
-        && let Some(pool) = bury_pool()
-    {
-        let mut q = pool.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if q.len() < MAX_PENDING_BATCHES {
-            q.push_back(done);
-            drop(q);
-            pool.ready.notify_one();
-            return;
-        }
-    }
     let count = done.len();
     let drained = timing.map(|_| Instant::now());
-    drop(done);
+    if !done.is_empty() {
+        reap(done);
+    }
     if let (Some(start), Some(lock_time), Some(drained)) = (timing, lock_time, drained) {
         let total = start.elapsed();
         if total >= Duration::from_millis(5) {
@@ -3734,8 +3889,10 @@ fn give_chunks_to(chunks: Vec<(Chunk, u64)>, shared: bool) {
             }
         }
     }
-    // Freed outside the lock.
-    drop(freed);
+    // Freed outside the lock on the background reaper.
+    if !freed.is_empty() {
+        reap(freed);
+    }
 }
 
 /// [`give_chunks`] for a list whose submission has landed but which is reset only after the
@@ -3804,8 +3961,10 @@ fn give_uploads(pooled: Vec<(Chunk, u64, bool)>) {
             freed.push(chunk);
         }
     }
-    // Freed outside the lock.
-    drop(freed);
+    // Freed outside the lock on the background reaper.
+    if !freed.is_empty() {
+        reap(freed);
+    }
 }
 
 /// Under memory pressure: the kept copy sources down to [`SPARE_MOST`] of
@@ -3816,7 +3975,9 @@ fn trim_spare_uploads() {
     let most = spare_trim_to(keeps_under_pressure(), crate::residency::critical_commit());
     for spare in &UPLOAD_SPARE {
         let freed = spare.lock().unwrap_or_else(|e| e.into_inner()).trim_to(most);
-        drop(freed); // Release D3D12 objects outside the lock.
+        if !freed.is_empty() {
+            reap(freed); // Release D3D12 objects outside the lock on the reaper.
+        }
     }
 }
 
@@ -3837,17 +3998,42 @@ fn spare_trim_to(keeps: bool, critical: bool) -> u64 {
     }
 }
 
+const DEFAULT_SPARE_KEEP_FREE_MB: u64 = 2048;
+
+#[cfg(test)]
+static TEST_SPARE_KEEP_FREE_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn spare_keep_free_bytes_from(var: Option<&str>) -> u64 {
+    var.and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_SPARE_KEEP_FREE_MB)
+        .saturating_mul(1 << 20)
+}
+
+fn spare_keep_free_bytes() -> u64 {
+    #[cfg(test)]
+    {
+        let override_bytes = TEST_SPARE_KEEP_FREE_BYTES.load(Ordering::Relaxed);
+        if override_bytes != u64::MAX {
+            return override_bytes;
+        }
+    }
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        spare_keep_free_bytes_from(std::env::var("VICTORY_SPARE_KEEP_FREE_MB").ok().as_deref())
+    })
+}
+
 /// Whether spares are kept, down to [`SPARE_MOST`], under memory pressure:
-/// with 8 GiB or more of the PC's memory free. The pressure is then the
-/// commit limit's, not the memory's: with 64 GB and a system-managed page
-/// file the commit headroom stays under 4 GiB while the title runs, with
-/// 20 GB of memory free, and the spares freed every second were made again
-/// at once (RTX 4090: 12,925 chunks, 13.5 GB and 7.7 s of waits in a
-/// 5-minute session). With memory short they all go, as before: on a
-/// 16 GB PC keeping them cost some 40 ms a frame of waits for flights
-/// (PR #57).
+/// with 2 GiB or more (`VICTORY_SPARE_KEEP_FREE_MB`, default `2048`) of the
+/// PC's physical memory free. On a 32 GiB host under heavy commit load, free
+/// physical memory commonly sits around 2–4 GiB while commit pressure engages
+/// `pressured()`, so requiring 8 GiB wiped hot upload and scratch pools every
+/// second and forced synchronous `CreateCommittedResource` + `Map` churn;
+/// below 2 GiB free (16 GiB hosts under heavy load, PR #57) spares still drop
+/// to [`SPARE_FLOOR`] (or `0` on [`crate::residency::critical_commit`]).
 fn keeps_under_pressure() -> bool {
-    crate::residency::physical_free() >= 8 << 30
+    crate::residency::physical_free() >= spare_keep_free_bytes()
 }
 
 /// [`trim_spare_chunks`] for a hard flush (F7).
@@ -3888,7 +4074,7 @@ pub fn trim_spare_chunks() -> u64 {
     ALIVE[2].fetch_sub(bytes, Ordering::Relaxed);
     ALIVE[3].fetch_sub(count, Ordering::Relaxed);
     ALIVE[4].fetch_sub(bytes, Ordering::Relaxed);
-    drop(freed);
+    reap(freed);
     bytes
 }
 
@@ -3918,9 +4104,13 @@ fn free_all_spares() -> u64 {
         spare.low = 0;
         uploads.extend(std::mem::take(&mut spare.kept));
     }
-    // Freed outside the locks.
-    drop(chunks);
-    drop(uploads);
+    // Freed outside the locks on the reaper.
+    if !chunks.is_empty() {
+        reap(chunks);
+    }
+    if !uploads.is_empty() {
+        reap(uploads);
+    }
     bytes
 }
 
@@ -4704,6 +4894,7 @@ impl Deferred {
     }
     /// Clears all recorded entries while preserving heap allocations for reuse.
     fn clear(&mut self) {
+        self.held.clear();
         give_chunks(std::mem::take(&mut self.plane_uploads));
         give_uploads(std::mem::take(&mut self.pooled));
         // As on drop: the list's device-local scratch buffers go back to
@@ -4714,8 +4905,12 @@ impl Deferred {
         ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
         self.copies.clear();
-        self.uploads.clear();
-        self.prelude_uploads.clear();
+        if !self.uploads.is_empty() {
+            reap(std::mem::take(&mut self.uploads));
+        }
+        if !self.prelude_uploads.is_empty() {
+            reap(std::mem::take(&mut self.prelude_uploads));
+        }
         self.upload_bytes = 0;
         self.kept.clear();
         self.bound.clear();
@@ -4735,12 +4930,12 @@ impl Deferred {
         self.detiles.clear();
         self.placed_written.clear();
         self.placed_cbv = None;
-        self.held.clear();
     }
 }
 
 impl Drop for Deferred {
     fn drop(&mut self) {
+        self.held.clear();
         give_chunks(std::mem::take(&mut self.plane_uploads));
         give_uploads(std::mem::take(&mut self.pooled));
         let mut uavs = std::mem::take(&mut self.retired_uavs);
@@ -4748,6 +4943,12 @@ impl Drop for Deferred {
         uav_pool::retire_uavs(uavs);
         ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
+        if !self.uploads.is_empty() {
+            reap(std::mem::take(&mut self.uploads));
+        }
+        if !self.prelude_uploads.is_empty() {
+            reap(std::mem::take(&mut self.prelude_uploads));
+        }
     }
 }
 
@@ -4861,9 +5062,16 @@ pub(crate) fn late_free_present() -> bool {
     late_stage() > 2
 }
 
+#[cfg(test)]
+static TEST_SWEEP_AHEAD_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn sweep_ahead_from(var: Option<&std::ffi::OsStr>) -> bool {
+    var.is_none_or(|v| v != "0")
+}
+
 /// The sweep of [`late_free_present`] goes on with flights in the air
-/// (`VICTORY_SWEEP_AHEAD=1`; off by default): no settle every second and a
-/// half to make a moment with nothing in the air for it.
+/// (on by default; `VICTORY_SWEEP_AHEAD=0` opts out): no settle every second
+/// and a half to make a moment with nothing in the air for it.
 ///
 /// That settle stood the submitting thread until the card had run all it
 /// was given.
@@ -4874,8 +5082,14 @@ pub(crate) fn late_free_present() -> bool {
 /// With `VICTORY_UPCOPY_CHECK=1` the settle stays: its look needs the card
 /// at rest.
 fn sweep_ahead() -> bool {
+    #[cfg(test)]
+    match TEST_SWEEP_AHEAD_MODE.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_AHEAD").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| sweep_ahead_from(std::env::var_os("VICTORY_SWEEP_AHEAD").as_deref()))
 }
 
 /// The relay's first stage (`VICTORY_RELAY=1`; the relay is on by default, at its second stage, [`relay_exact`]; it turns
@@ -10376,8 +10590,10 @@ impl Host {
         if !behind {
             if upcheck::on() {
                 upcheck::at_rest(self);
+                sweep_sync();
+            } else {
+                sweep();
             }
-            sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
         } else if late_free_present()
             && now_ms() > SWEPT.load(Ordering::Relaxed) + self.sweep_every_ms()
@@ -10394,7 +10610,7 @@ impl Host {
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
-            sweep();
+            sweep_sync();
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
         let behind = late && flying();
@@ -20371,6 +20587,211 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(spare_trim_to(false, true), 0);
         // Commit critical wins over plenty free: it is the harder state.
         assert_eq!(spare_trim_to(true, true), SPARE_MOST);
+    }
+
+    #[test]
+    fn reap_drops_objects_on_victory_reaper_and_honors_opt_out() {
+        use std::ffi::OsStr;
+        use std::sync::atomic::Ordering::SeqCst;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+
+        assert!(super::reaper_enabled_from(None));
+        assert!(super::reaper_enabled_from(Some(OsStr::new("1"))));
+        assert!(super::reaper_enabled_from(Some(OsStr::new(""))));
+        assert!(!super::reaper_enabled_from(Some(OsStr::new("0"))));
+
+        struct ReaperModeGuard(u8);
+        impl ReaperModeGuard {
+            fn set(mode: u8) -> Self {
+                Self(super::TEST_REAPER_MODE.swap(mode, SeqCst))
+            }
+        }
+        impl Drop for ReaperModeGuard {
+            fn drop(&mut self) {
+                super::TEST_REAPER_MODE.store(self.0, SeqCst);
+            }
+        }
+
+        struct DropProbe {
+            tx: mpsc::Sender<(std::thread::ThreadId, String)>,
+            nested: Option<Box<DropProbe>>,
+        }
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                let current = std::thread::current();
+                let _ = self.tx.send((current.id(), current.name().unwrap_or("").to_owned()));
+                if let Some(inner) = self.nested.take() {
+                    super::reap(inner);
+                }
+            }
+        }
+
+        let caller_id = std::thread::current().id();
+        {
+            let _on = ReaperModeGuard::set(2);
+            let (tx, rx) = mpsc::channel();
+            let inner = Box::new(DropProbe { tx: tx.clone(), nested: None });
+            super::reap(DropProbe { tx, nested: Some(inner) });
+
+            let (drop_tid, drop_name) = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("outer probe dropped on victory-reaper");
+            assert_ne!(drop_tid, caller_id);
+            assert_eq!(drop_name, "victory-reaper");
+
+            let (inner_tid, inner_name) = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("nested reap dropped inline on victory-reaper");
+            assert_eq!(inner_tid, drop_tid);
+            assert_eq!(inner_name, "victory-reaper");
+
+            // `Deferred::held` completion guards must still drop synchronously on
+            // the caller thread during both `clear()` and `Drop`, even when the
+            // background reaper is active.
+            let (htx, hrx) = mpsc::channel();
+            let mut deferred = super::Deferred::default();
+            deferred.held.push(Box::new(DropProbe { tx: htx.clone(), nested: None }));
+            deferred.clear();
+            let (held_clear_tid, _) = hrx
+                .try_recv()
+                .expect("Deferred::clear must drop held guards synchronously");
+            assert_eq!(held_clear_tid, caller_id);
+
+            deferred.held.push(Box::new(DropProbe { tx: htx, nested: None }));
+            drop(deferred);
+            let (held_drop_tid, _) = hrx
+                .try_recv()
+                .expect("Deferred::drop must drop held guards synchronously");
+            assert_eq!(held_drop_tid, caller_id);
+        }
+
+        {
+            let _off = ReaperModeGuard::set(1);
+            let (tx, rx) = mpsc::channel();
+            super::reap(DropProbe { tx, nested: None });
+            let (drop_tid, _) = rx
+                .try_recv()
+                .expect("VICTORY_REAPER=0 drops synchronously before reap returns");
+            assert_eq!(drop_tid, caller_id);
+        }
+    }
+
+    #[test]
+    fn request_sweep_runs_asynchronously_on_victory_sweep_thread() {
+        use std::ffi::OsStr;
+        use std::time::Duration;
+
+        assert!(super::async_sweep_from(None));
+        assert!(super::async_sweep_from(Some(OsStr::new("1"))));
+        assert!(super::async_sweep_from(Some(OsStr::new(""))));
+        assert!(!super::async_sweep_from(Some(OsStr::new("0"))));
+
+        let state = super::sweep_worker_state();
+        for _ in 0..2 {
+            let before = state.completed.0.lock().unwrap_or_else(|e| e.into_inner()).0;
+            super::request_sweep();
+            let guard = state.completed.0.lock().unwrap_or_else(|e| e.into_inner());
+            let (guard, wait_res) = state
+                .completed
+                .1
+                .wait_timeout_while(guard, Duration::from_secs(5), |(done, _)| *done <= before)
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(!wait_res.timed_out(), "victory-sweep did not complete within 5s");
+            assert!(guard.0 > before);
+            assert_eq!(guard.1, "victory-sweep");
+        }
+    }
+
+    #[test]
+    fn sweep_ahead_and_keeps_under_pressure_honor_defaults_and_overrides() {
+        use std::ffi::OsStr;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+
+        // `VICTORY_SWEEP_AHEAD`: defaults ON unless explicitly "0".
+        assert!(super::sweep_ahead_from(None));
+        assert!(super::sweep_ahead_from(Some(OsStr::new("1"))));
+        assert!(super::sweep_ahead_from(Some(OsStr::new(""))));
+        assert!(!super::sweep_ahead_from(Some(OsStr::new("0"))));
+
+        struct SweepAheadGuard(u8);
+        impl SweepAheadGuard {
+            fn set(mode: u8) -> Self {
+                Self(super::TEST_SWEEP_AHEAD_MODE.swap(mode, SeqCst))
+            }
+        }
+        impl Drop for SweepAheadGuard {
+            fn drop(&mut self) {
+                super::TEST_SWEEP_AHEAD_MODE.store(self.0, SeqCst);
+            }
+        }
+
+        if std::env::var_os("VICTORY_SWEEP_AHEAD").is_none() {
+            assert!(super::sweep_ahead());
+        }
+        {
+            let _off = SweepAheadGuard::set(1);
+            assert!(!super::sweep_ahead());
+            let _on = SweepAheadGuard::set(2);
+            assert!(super::sweep_ahead());
+        }
+
+        // `VICTORY_SPARE_KEEP_FREE_MB`: defaults to 2048 MiB (2 GiB).
+        assert_eq!(super::spare_keep_free_bytes_from(None), 2 << 30);
+        assert_eq!(super::spare_keep_free_bytes_from(Some("2048")), 2 << 30);
+        assert_eq!(super::spare_keep_free_bytes_from(Some(" 4096 ")), 4 << 30);
+        assert_eq!(super::spare_keep_free_bytes_from(Some("0")), 0);
+        assert_eq!(super::spare_keep_free_bytes_from(Some("invalid")), 2 << 30);
+
+        struct PressureGuard {
+            prev_ram: u64,
+            prev_keep: u64,
+        }
+        impl PressureGuard {
+            fn new() -> Self {
+                Self {
+                    prev_ram: super::FREE_RAM_SAID.load(SeqCst),
+                    prev_keep: super::TEST_SPARE_KEEP_FREE_BYTES.load(SeqCst),
+                }
+            }
+        }
+        impl Drop for PressureGuard {
+            fn drop(&mut self) {
+                super::FREE_RAM_SAID.store(self.prev_ram, SeqCst);
+                super::TEST_SPARE_KEEP_FREE_BYTES.store(self.prev_keep, SeqCst);
+            }
+        }
+
+        let _pguard = PressureGuard::new();
+        super::TEST_SPARE_KEEP_FREE_BYTES.store(2 << 30, SeqCst);
+
+        // 3 GiB free (typical 32 GiB host under heavy commit load): spares are kept at `SPARE_MOST`.
+        super::FREE_RAM_SAID.store((3u64 << 30) + 1, SeqCst);
+        assert!(super::keeps_under_pressure());
+        assert_eq!(super::spare_trim_to(super::keeps_under_pressure(), false), super::SPARE_MOST);
+
+        // Exact 2 GiB boundary: still kept.
+        super::FREE_RAM_SAID.store((2u64 << 30) + 1, SeqCst);
+        assert!(super::keeps_under_pressure());
+
+        // Below 2 GiB free: drops to `SPARE_FLOOR` (or 0 on critical commit).
+        super::FREE_RAM_SAID.store((2u64 << 30) - 1 + 1, SeqCst);
+        assert!(!super::keeps_under_pressure());
+        assert_eq!(super::spare_trim_to(super::keeps_under_pressure(), false), super::SPARE_FLOOR);
+        assert_eq!(super::spare_trim_to(super::keeps_under_pressure(), true), 0);
+
+        // Override threshold (`VICTORY_SPARE_KEEP_FREE_MB=4096`): 3 GiB free now trims.
+        super::TEST_SPARE_KEEP_FREE_BYTES.store(4 << 30, SeqCst);
+        super::FREE_RAM_SAID.store((3u64 << 30) + 1, SeqCst);
+        assert!(!super::keeps_under_pressure());
+        super::FREE_RAM_SAID.store((4u64 << 30) + 1, SeqCst);
+        assert!(super::keeps_under_pressure());
     }
 
     #[test]

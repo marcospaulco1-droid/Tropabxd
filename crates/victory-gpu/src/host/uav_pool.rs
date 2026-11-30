@@ -131,7 +131,9 @@ pub(super) fn give_uavs(buffers: Vec<(ID3D12Resource, u64)>) {
         }
     }
     maybe_window_trim();
-    drop(freed);
+    if !freed.is_empty() {
+        reap(freed);
+    }
 }
 
 /// Returns `buffers` to [`UAV_SPARE`] once all currently started or queued GPU
@@ -147,7 +149,7 @@ fn retire_uavs_at(buffers: Vec<(ID3D12Resource, u64)>, started: u64, finished: u
         return;
     }
     if !uav_pool() {
-        drop(buffers);
+        reap(buffers);
         return;
     }
     if started <= finished {
@@ -256,7 +258,7 @@ fn account_trimmed(trimmed: Vec<(ID3D12Resource, u64)>) {
     UAV_SPARE_STATS[2].fetch_sub(count, Ordering::Relaxed);
     UAV_SPARE_STATS[3].fetch_sub(bytes, Ordering::Relaxed);
     UAV_SPARE_STATS[4].fetch_add(bytes, Ordering::Relaxed);
-    drop(trimmed);
+    reap(trimmed);
 }
 
 #[cfg(test)]

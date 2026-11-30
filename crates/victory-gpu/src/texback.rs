@@ -235,14 +235,18 @@ fn give_read_back(raw: RawReadBack) {
             freed.extend(READBACK_POOL.lock().unwrap_or_else(|e| e.into_inner()).trim_window());
         }
     }
-    // Dropped outside the pool lock (`D3DKMTDestroyAllocation2`).
-    drop(freed);
+    // Dropped outside the pool lock on the background reaper (`D3DKMTDestroyAllocation2`).
+    if !freed.is_empty() {
+        crate::host::reap(freed);
+    }
 }
 
 /// Frees all idle read-back buffers when host memory is pressured.
 pub(crate) fn trim_read_backs() {
     let freed = READBACK_POOL.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    drop(freed);
+    if !freed.is_empty() {
+        crate::host::reap(freed);
+    }
 }
 
 /// 1 Hz sweep trim of idle read-back buffers under host memory pressure:
@@ -254,7 +258,9 @@ pub(crate) fn sweep_read_backs() {
         trim_read_backs();
     } else {
         let freed = READBACK_POOL.lock().unwrap_or_else(|e| e.into_inner()).trim_window();
-        drop(freed);
+        if !freed.is_empty() {
+            crate::host::reap(freed);
+        }
     }
 }
 

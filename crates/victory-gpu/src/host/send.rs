@@ -454,36 +454,16 @@ fn staying(sizes: &[u64], line: &Line) -> Vec<bool> {
     stay
 }
 
-/// Lets spares go on a thread of their own, so that the submitting thread
-/// (the sweep's, and the one giving memory back) does not wait while the
-/// driver unmaps and frees each buffer; here if that thread cannot be had.
+/// Lets spares go on `"victory-reaper"` (`VICTORY_REAPER=0` opts out), so that
+/// the submitting, relay, and sweep threads do not wait while the driver unmaps
+/// and frees each buffer.
 fn let_go(going: Vec<Memory>) {
     if going.is_empty() {
         return;
     }
     CHURN[2].fetch_add(going.len() as u64, Ordering::Relaxed);
     CHURN[3].fetch_add(going.iter().map(|m| m.size).sum(), Ordering::Relaxed);
-    static FREE: OnceLock<Option<std::sync::mpsc::Sender<Vec<Memory>>>> = OnceLock::new();
-    let free = FREE.get_or_init(|| {
-        let (send, gone) = std::sync::mpsc::channel::<Vec<Memory>>();
-        std::thread::Builder::new()
-            .name("victory-send-free".into())
-            .spawn(move || {
-                for going in gone {
-                    drop(going);
-                }
-            })
-            .ok()
-            .map(|_| send)
-    });
-    match free {
-        Some(send) => {
-            if let Err(back) = send.send(going) {
-                drop(back.0);
-            }
-        }
-        None => drop(going),
-    }
+    reap(going);
 }
 
 /// Whether the memory lies in the card's memory, written by the CPU through

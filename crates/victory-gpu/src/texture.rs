@@ -143,7 +143,9 @@ pub(crate) fn trim_spare_linear() {
     let spare = std::mem::take(&mut all.0);
     all.1 = 0;
     drop(all);
-    drop(spare); // The D3D12 objects go outside the lock.
+    if !spare.is_empty() {
+        crate::host::reap(spare); // The D3D12 objects go outside the lock on the reaper.
+    }
 }
 
 /// A device-local buffer of `total` bytes shaders may write, in the common
@@ -901,28 +903,38 @@ pub(crate) fn let_go_idle() {
 pub(crate) fn let_go_staging(idle_ms: u64) -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
-    let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = map.as_mut() else {
-        return (0, 0);
-    };
-    if map.is_empty() {
-        return (0, 0);
-    }
-    // A list that recorded an upload or a check holds the staging until it
-    // is reset: one only the table holds is named by no list, recorded or
-    // running.
-    let (mut went, mut bytes) = (0u64, 0u64);
-    map.retain(|_, s| {
-        let keep = Arc::strong_count(s) > 1
-            || !crate::host::long_ago(s.used.load(Relaxed), idle_ms, IDLE_FRAMES);
-        if !keep {
-            LET_GO[0].fetch_add(1, Relaxed);
-            LET_GO[1].fetch_add(s.bytes, Relaxed);
-            went += 1;
-            bytes += s.bytes;
+    let (went, bytes, evicted) = {
+        let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = map.as_mut() else {
+            return (0, 0);
+        };
+        if map.is_empty() {
+            return (0, 0);
         }
-        keep
-    });
+        // A list that recorded an upload or a check holds the staging until it
+        // is reset: one only the table holds is named by no list, recorded or
+        // running.
+        let (mut went, mut bytes) = (0u64, 0u64);
+        let mut evicted: Vec<Arc<Staging>> = Vec::new();
+        map.retain(|_, s| {
+            let keep = Arc::strong_count(s) > 1
+                || !crate::host::long_ago(s.used.load(Relaxed), idle_ms, IDLE_FRAMES);
+            if !keep {
+                LET_GO[0].fetch_add(1, Relaxed);
+                LET_GO[1].fetch_add(s.bytes, Relaxed);
+                went += 1;
+                bytes += s.bytes;
+                // Keep a clone alive past `retain` so D3D12 COM `Release()`
+                // never runs under the `STAGING` mutex.
+                evicted.push(s.clone());
+            }
+            keep
+        });
+        (went, bytes, evicted)
+    };
+    if !evicted.is_empty() {
+        crate::host::reap(evicted);
+    }
     if went > 0 {
         crate::host::trail(|| format!("sweep: {went} staging buffers of textures let go ({} KiB), held by no list", bytes >> 10));
     }

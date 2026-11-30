@@ -381,9 +381,12 @@ pub(crate) fn trim_idle(now: u64) {
         idle.1 -= retired.iter().map(|entry| entry.1).sum::<u64>();
         retired
     };
-    TRIMMED_LISTS.fetch_add(retired.len() as u64, std::sync::atomic::Ordering::Relaxed);
-    // Releasing D3D12 objects and returning scratch must not hold the pool lock.
-    drop(retired);
+    if !retired.is_empty() {
+        TRIMMED_LISTS.fetch_add(retired.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        // Releasing D3D12 objects and returning scratch must not hold the pool
+        // lock or stall submitting/sweep threads.
+        crate::host::reap(retired);
+    }
 }
 
 // Idle-list trim: memory stack by skornuta (skornuta/victory-memory-stack 57fb136, GPL-3.0),
@@ -507,7 +510,9 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
                 idle.1 -= gone.iter().map(|i| i.1).sum::<u64>();
                 TRIMMED_LISTS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
                 drop(idle);
-                drop(gone);
+                if !gone.is_empty() {
+                    crate::host::reap(gone);
+                }
             }
         }
     }
