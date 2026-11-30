@@ -1851,29 +1851,48 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - LIXAO DE METODOLOGIA (regra 29): diff de variaveis nao ve padrao que virou -> tools\defaults_audit.py, que
   rodado no intervalo adotado acha exatamente o dc76e3f23 e mais 5 padroes com decisao pendente.
 
-## O MAPA TERMO A TERMO (medianas das linhas de fps no mundo; agua = luz da agua)
-  arvore                    fps   quadro  preparo(copias)  GPU    volta   resto
-  C11 H42 (agua on)         17,4   57,5    31,8 (15,7)      0,6    3,9     19,0
-  C12 H44 (agua off)        16,1   61,9    31,3 (13,6)      1,7   11,9     18,5
-  C12 H45 (agua on)         12,4   80,7    27,3 (11,9)      1,5   28,8     19,4
-- A REGRESSAO C12 x C11 NAO e' CPU (o preparo ate melhorou) nem "a luz da agua em si": e' a COPIA DE VOLTA
-  (o que os shaders escrevem voltando a memoria do titulo): 3,9 -> 11,9 -> 28,8 ms. Na C11 o "Writer de
-  read-backs" do #3102 e o WC_NO_BACK antigo mantinham as escritas na placa; no main novo o WC_NO_BACK
-  mudou de sentido (44c473be93 "write-combined floor in bytes, with shared ranges still copied back").
+## O MAPA TERMO A TERMO (tools	erms.py; medianas das linhas de fps no mundo; agua = luz da agua)
+  run  config                                fps   quadro  preparo  GPU    volta
+  H42  C11, agua on, RT por software        17,5   57,2    31,8     3,7    12,2
+  H44  C12, agua off                        16,1   61,9    31,3    11,9    10,7
+  H45  C12, agua on                         12,4   80,7    27,3    28,8    10,6
+  H46  C12, agua on, sem os 4 switches      14,9   66,9    32,8     9,0    12,7
+  H48  C12, agua on, RT POR HARDWARE        16,9   59,2    37,0     5,4    29,7
+- GPU = espera da placa; volta = copia de volta do que os shaders escrevem (numa thread do lado; sobrepõe-se
+  ao preparo, por isso nao ha coluna "resto" nas runs de HW_RT).
+- CORRECAO (16:35): a primeira versao deste mapa foi escrita com dois rotulos trocados por mim - a coluna
+  "volta" (3,9 -> 11,9 -> 28,8) era a espera de GPU, e a "GPU" era o tempo de texturas. A conclusao certa e'
+  mais simples: a regressao da C12 x C11 esta' na ESPERA DA PLACA (3,7 -> 11,9 -> 28,8 ms), nao no preparo
+  (que ate melhora). Desde entao a tabela sai de tools	erms.py, com o nome de cada coluna no proprio script.
+- A luz da agua em software (H45) deixa o quadro limitado pela placa: espera 28,8, p90 de 741-1.427 ms.
 
 ## H46 - SEM OS 4 SWITCHES DE MEMORIA DO SISTEMA (run 20261130-155902, agua on, zero falhas)
-- CARD_ALL=0, TEXTURE_SOFT_MB=0, CARD_CPU_FILE=0, LAZY_COMPARE_MB=0: a copia de volta cai (28,8 -> 8,0) e o
-  custo MUDA DE BOLSO: espera de GPU ~50 ms em todas as faixas (escritorio 18,0; 2-4 mil 13,9; 4 mil+ 15,1).
-  Mesmo total (~55-72 ms): a luz da agua custa ~20-30 ms de GPU por quadro nesta arvore, de um jeito ou de
-  outro. Os 4 switches ficam fora do ambiente da C12 (na placa de 16 GB com RT, por texto na VRAM pesa).
-- FRENTE: o esquema de classes de copia de volta do main (VICTORY_UNIFIED_BACK, WC_PIECES, WC_NO_BACK_PC;
-  o autor ligou em v2026.11.30.01 e desligou por "faces and hair pulled to a point", #4028 #4055) - aqui a
-  medicao e' outra: e' o que separa a C12 da C11 com a luz da agua.
+- CARD_ALL=0, TEXTURE_SOFT_MB=0, CARD_CPU_FILE=0, LAZY_COMPARE_MB=0: a espera da placa cai de 28,8 para 9,0
+  (copias e texturas em memoria do sistema fazem a GPU ler pelo PCIe); mediana 14,9 (H45: 12,4). Os 4 ficam
+  FORA do ambiente da C12 com RT ligado - o autor os mediu sem RT, em placa de 12 GB.
 
-## H47 - EM VOO: RAY TRACING POR HARDWARE (VICTORY_HW_RT=1, run de aquecimento)
-- DXR 1.1 no lugar da caminhada de BVH em compute (serie hwrt do main, #3706). Criterio: nao perder a GPU,
-  espera de GPU abaixo dos ~50 ms da H46, zero quebras, imagem do barco sem defeito novo. Chave de tradutor
-  muda: PSOs do RT feitos no jogo nesta primeira run; a segunda e' que conta.
+## H47/H48 - RAY TRACING POR HARDWARE (VICTORY_HW_RT=1): FUNCIONA (runs 160450 e 161744)
+- H47 (primeira run da traducao): "hardware ray tracing kept, the title's structure builder off"; todas as
+  consultas de raio levantadas ("lifted N of N, fell back: none"); zero falhas, GPU nunca presa; PSOs em
+  pico 23. Mediana 14,9, espera de GPU 3,8 ms.
+- H48 (repeticao, quente): zero falhas, fila de PSOs em pico 2, 14 shaders compilados no jogo; mediana 16,9
+  (escritorio 22,0; 2-4 mil draws 16,4; 4-6 mil 16,3); p90 85-161 ms. Espera de GPU 5,4 ms.
+- O CUSTO MUDA DE LADO: sob HW_RT o main FORCA copiar toda escrita de shader de volta (shadow.rs: WC_NO_BACK
+  e UNIFIED_BACK desligados sob hwrt::requested() - "DXR lighting swapped between two states every frame"):
+  copia de volta 30-34 ms (C11: 12) e preparo 37-43 (C11: 32).
+- BALANCO: 16,9 com o mar claro e sem bengaladas, contra 17,5 da C11 (que tem o mar claro tambem) - a C11
+  segue a melhor arvore para jogar; a C12+HW_RT e' o caminho: a GPU deixou de ser o limite do RT.
+- FRENTE SEGUINTE: copia de volta seletiva sob HW_RT (so' as classes de memoria que o RT le; o autor desligou
+  tudo por flicker medio em dxr-1..3: 28-62 piscadas por 1000 quadros, 14 sem) - hoje copia tudo.
+
+## PERGUNTA DO JOGADOR (30/11 16:20): "em algum PR resolveu carregar texturas antes?"
+- SHADERS/PIPELINES: o mecanismo existe (victory warm / preload, PIPELINE_BOOK); aquecemos a lista da abertura
+  (3.112) e as primeiras runs de cada traducao ainda compilam no jogo (85-87 shaders, fila de PSOs 23-41);
+  PR #3581 (aberto) propõe --preload-all (~84 mil pipelines) com launcher proprio.
+- TEXTURAS: ninguem tem pronto. PR #38 "Texture book" (vilaris, 27/11: entregar a textura quando a requisicao
+  do DirectStorage aterrissa, cache de decodificados, portao de carregamento) esta' marcado pelo proprio autor
+  "uncompiled, unmeasured". O numero do problema aqui: ~3 mil texturas esperando SALA na placa no fim de cada
+  run (VRAM 15,9 de 16 GB com RT) e 66-134 mil passadas por nao mapeadas (o jogo ainda nao trouxe).
 
 ## H33 - CONFIRMADA 20261130 11:25 (run 112331): O COMPOSITOR DE DOIS PLANOS FUNCIONA
 - O conserto df82191dd (#ifdef HDR -> #if HDR): 0 falhas de compilacao (13.674 antes), 0 quebras, escritorio
