@@ -727,12 +727,19 @@ pub(crate) fn texture_room() -> u64 {
     lock(&TEXTURES).free_bytes + lock(&SMALL).free_bytes
 }
 
-/// The widest free range of the texture blocks now (both pools): a texture no
-/// wider is placed without a new block. Unlike [`texture_room`], pieces that
-/// rest are not in it, nor is free space split into ranges too small to use.
-pub(crate) fn texture_widest_free() -> u64 {
-    let widest = |p: &Pool<_>| p.blocks.iter().flatten().flat_map(|b| b.free.0.values()).copied().max().unwrap_or(0);
-    widest(&lock(&TEXTURES)).max(widest(&lock(&SMALL)))
+/// Whether the existing texture blocks have a contiguous free range for
+/// this many bytes. Free space split across ranges and pieces still resting
+/// do not qualify.
+pub(crate) fn texture_has_free_range(bytes: u64) -> bool {
+    if bytes == 0 {
+        return true;
+    }
+    has_free_range(&lock(&TEXTURES), bytes) || has_free_range(&lock(&SMALL), bytes)
+}
+
+fn has_free_range<B>(pool: &Pool<B>, bytes: u64) -> bool {
+    pool.free_bytes >= bytes
+        && pool.blocks.iter().flatten().any(|block| block.free.0.values().any(|&len| len >= bytes))
 }
 
 /// Bytes of the card's memory in texture blocks.
@@ -1736,6 +1743,25 @@ mod tests {
         assert_eq!(pool.free_bytes, BLOCK);
         pool.reclaim(2 * REST, 0, true);
         assert_eq!(pool.free_bytes, 0);
+    }
+
+    #[test]
+    fn texture_fit_needs_one_contiguous_reusable_range() {
+        let mut pool = Pool::new(2);
+        let mut pieces = Vec::new();
+        for _ in 0..4 {
+            pieces.push(pool.take(BLOCK / 4, 1, 0, || Some(1)).unwrap().0);
+        }
+        pool.give(pieces[0], 0);
+        pool.give(pieces[2], 0);
+        pool.reclaim(REST - 1, 2, false);
+        assert!(!has_free_range(&pool, BLOCK / 4));
+        pool.reclaim(REST, 2, false);
+        assert!(has_free_range(&pool, BLOCK / 4));
+        assert!(!has_free_range(&pool, BLOCK / 4 + 1));
+        pool.give(pieces[1], REST);
+        pool.reclaim(2 * REST, 2, false);
+        assert!(has_free_range(&pool, 3 * BLOCK / 4));
     }
 
     #[test]

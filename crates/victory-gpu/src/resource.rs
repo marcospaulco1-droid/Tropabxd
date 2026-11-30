@@ -2690,11 +2690,7 @@ pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> b
         filled,
         counted,
         free_blocks,
-        // Only looked at over budget (issue #1496); a walk of every block's
-        // ranges under the pool's lock otherwise.
-        // ponytail: a scan per over-budget decision; keep a running widest in
-        // pool.rs if it shows in a profile.
-        if memory.is_some_and(|[budget, used, ..]| used >= budget) { crate::pool::texture_widest_free() } else { 0 },
+        || crate::pool::texture_has_free_range(reserve),
     );
     FIRST_UPLOAD_REASONS[why as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     why == FirstUpload::Allow
@@ -2737,7 +2733,7 @@ fn first_upload_decision(
     filled: u64,
     _counted: u64,
     free_blocks: u64,
-    widest_free: u64,
+    fits_free_range: impl FnOnce() -> bool,
 ) -> FirstUpload {
     if room_ok {
         return FirstUpload::Allow;
@@ -2779,11 +2775,11 @@ fn first_upload_decision(
     // 14,767 MiB budget with 16 MiB "free": each small first upload fit that
     // sum and was allowed (71,820, none refused at the whole card), though
     // one that finds no usable range makes the pool ask for a new block. So
-    // over budget an upload must fit in a free range that exists now
-    // (`widest_free`).
+    // over budget an upload must fit in a free range that exists now.
+    // Probe the pool only when it can affect the decision. An upload that
+    // must grow the pool at the budget boundary needs no lookup.
     let new_card_bytes = reserve.saturating_sub(free_blocks);
-    let needs_new_block = new_card_bytes > 0 || reserve > widest_free;
-    if needs_new_block && used.saturating_add(new_card_bytes) >= budget {
+    if used.saturating_add(new_card_bytes) >= budget && (new_card_bytes != 0 || !fits_free_range()) {
         return FirstUpload::WholeCard;
     }
     FirstUpload::Allow
@@ -8557,7 +8553,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted,
                 blocks,
-                blocks
+                || panic!("unused pool lookup")
             ),
             super::FirstUpload::Allow
         );
@@ -8599,7 +8595,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted_old,
                 blocks,
-                blocks
+                || panic!("unused pool lookup")
             ),
             super::FirstUpload::Allow
         );
@@ -8613,7 +8609,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted_new,
                 blocks,
-                blocks
+                || panic!("unused pool lookup")
             ),
             super::FirstUpload::Allow
         );
@@ -8631,7 +8627,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted_new,
                 blocks,
-                blocks
+                || panic!("unused pool lookup")
             ),
             super::FirstUpload::WholeCard
         );
@@ -8663,7 +8659,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted,
                 free_blocks,
-                free_blocks
+                || free_blocks >= reserve
             ),
             super::FirstUpload::Allow
         );
@@ -8702,7 +8698,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 0,
                 free_blocks,
-                widest,
+                || widest >= reserve,
             )
         };
         assert_eq!(decide(64 << 10), super::FirstUpload::WholeCard);
@@ -8737,7 +8733,7 @@ float4 lit() : SV_Target { return 1.0; }
         let free = 10 * MIB;
         let filled = 100 * MIB;
         let decide = |bytes, widest| {
-            super::first_upload_decision(memory, bytes, false, false, 128, filled, 0, free, widest)
+            super::first_upload_decision(memory, bytes, false, false, 128, filled, 0, free, || widest >= bytes)
         };
         assert_eq!(decide(free, free), super::FirstUpload::Allow);
         assert_eq!(decide(free + 1, free), super::FirstUpload::WholeCard);
@@ -8754,29 +8750,29 @@ float4 lit() : SV_Target { return 1.0; }
         let memory = Some([budget, 6172 * MIB, 539 * MIB, 149 * MIB]);
         let ceiling = super::room_line(budget).saturating_add(128 * MIB).min(budget / 100 * 80);
         assert_eq!(
-            super::first_upload_decision(memory, 0, false, true, 128, 0, 0, 0, 0),
+            super::first_upload_decision(memory, 0, false, true, 128, 0, 0, 0, || panic!("unused pool lookup")),
             super::FirstUpload::ExplicitBudget
         );
         assert_eq!(
-            super::first_upload_decision(None, 0, false, false, 128, 0, 0, 0, 0),
+            super::first_upload_decision(None, 0, false, false, 128, 0, 0, 0, || panic!("unused pool lookup")),
             super::FirstUpload::NoMemory
         );
         assert_eq!(
-            super::first_upload_decision(memory, 0, false, false, 0, 0, 0, 0, 0),
+            super::first_upload_decision(memory, 0, false, false, 0, 0, 0, 0, || panic!("unused pool lookup")),
             super::FirstUpload::AllowanceOff
         );
         assert_eq!(
-            super::first_upload_decision(memory, 0, false, false, 128, ceiling, 0, 0, 0),
+            super::first_upload_decision(memory, 0, false, false, 128, ceiling, 0, 0, || panic!("unused pool lookup")),
             super::FirstUpload::FilledCeiling
         );
         // 880 MiB past the 6,172 MiB in use needs a new block and reaches the
         // 7,051 MiB budget; a byte that fits in free blocks would not.
         assert_eq!(
-            super::first_upload_decision(memory, 880 * MIB, false, false, 128, 0, 0, 0, 0),
+            super::first_upload_decision(memory, 880 * MIB, false, false, 128, 0, 0, 0, || panic!("unused pool lookup")),
             super::FirstUpload::WholeCard
         );
         assert_eq!(
-            super::first_upload_decision(memory, 0, true, false, 128, ceiling, budget, 0, 0),
+            super::first_upload_decision(memory, 0, true, false, 128, ceiling, budget, 0, || panic!("unused pool lookup")),
             super::FirstUpload::Allow
         );
     }
