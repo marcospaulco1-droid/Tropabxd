@@ -36,6 +36,6 @@ generation), per frame:
 | your 11-30 main, `HW_RT`, all copied back | 16.9 | 37.0 | 5.4 | 29.7 |
 | the same + `WC_NO_BACK_HW` + `POOL_SMALL=1` | 18.8 / 17.9 (two runs) | 30.1 / 29.9 | 1.6 / 3.2 | 10.4 / 9.5 |
 
-With `VICTORY_POOL_SMALL=1` (your launcher's default) 3,353 of 2,394 textures wait for room at the end of a
+With `VICTORY_POOL_SMALL=1` (your launcher's default) 3,353 turn into 2,394 textures waiting for room at the end of a
 run and the pool's blocks go from 4,224 to 2,816 MB, as your launcher's note says; `victory play`'s built-in
 default still has it `0`.
