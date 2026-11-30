@@ -1764,3 +1764,15 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   pid vazio) - o piscar das arvores fica sem veredito; retestar quando rodar de novo.
 - O PREPARO 23 ms e o marco do item 5 primeira parte: de 30-44 ms para 23. O que resta no preparo: os tells
   de 6 mil copias (10-16 ms) e os copios (11-13 ms).
+
+## O MAPA FINAL DA PAREDE (30/11 11:45, H28d breakdown)
+- Barco: preparo 55,8 ms = refreshes 26,6-29,5 (5.321-6.026 tells, ~5 us cada com PAGE_STAMPS) + write watch
+  5,1 + flights 1,0 + lists' steps resto + copias na placa 3,2. Escritorio: preparo 23-27 (proporcional).
+- A parede e' o CUSTO POR TELL: 5 us e' o preco do olhar no Stamps (tabela por 1 MiB) + a caminhada das
+  paginas do span. Para baixar: (a) MENOS tells (bit de sujeira por copia mantida pelo write watch - a
+  sugestao 3 do #2842: o indice page->copies e' caro de manter, copias nascem e morrem); (b) o segundo
+  estagio do autor (a thread que envia + repartir o preparo - a nossa parte adotada ja tira 6,6 ms);
+  (c) o fork esta commitando essa area agora (#3854/#3881/#3809: +3 por cento numa 5090).
+- O CAMINHO REALISTA: esperar/_portar_ o conjunto do autor quando mesclar no main + o item 6 dele. Os 60
+  nativos com RT full e imagem completa ficam alem do que o ecossistema entrega hoje (o melhor medido:
+  18 fps nativo no autor, numa 5090; o nosso 27,3 no escritorio nativo, ~17 de mediana com tudo).
