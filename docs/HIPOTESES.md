@@ -2079,7 +2079,51 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   do PR #4161 (C13) pegando textura que o titulo reescreveu: e' o "sombrear e voltar" visto de perto, agora
   corrigindo em vez de ficar errada.
 
-## A PAREDE HOJE (C13, H57-H60; medianas por quadro) E O CAMINHO PARA 60
+## H61 - VICTORY_TEXTURE_ROOM_PERCENT=94 (run 20261130-192145, zero falhas, 562 s): INCONCLUSIVA - a fila nao e' a linha
+- O ambiente das arvores traz 86 do launcher do fork, que usa 86 quando a geracao de quadros esta' PRONTA mas
+  desligada (reserva 4% do orcamento para um frame generator que nao roda); sem FG o padrao da camada e' 90
+  (resource.rs). Com 94: zero falhas; blocos de texturas 3.072 -> 3.392 MB; a fila de ESPERANDO SALA foi 6,4 mil
+  -> 14,2 mil (minuto 1) -> 3,3 mil (minuto 3) -> 10-12 mil (minutos 5-6) -> 1,0-1,3 mil (minutos 7-9, jogo
+  livre a 10 mil draws) -> 5,2 mil no fim. A H60 (86) fez 4,8-7,1 mil na segunda metade. NAO MELHOROU: a fila
+  acompanha a cena, nao a linha. O 94 fica fora (nao ganha nada e gasta a folga).
+- Nesta run o jogo foi mais longe de novo (10-10,6 mil draws do 7o minuto em diante) e achou pipelines novas:
+  20 esperas, 52,7 s (minutos 2-7), made=68 no livro (early=4221). FPS POR MINUTO: 17,6 / 17,6 / 17,0 / 17,4 |
+  10,8 / 7,1 (esperas) | 13,3 / 15,2 / 14,5 / 13,9 a 9,5-10 mil draws (preparo 47-50; placa 50-59 ms). LIMPAS:
+  88 de 99 amostras, 15,7 fps, quadro 65,5, preparo 42,9, placa 49,5.
+- MEMORIA (o jogador perguntou do uso da RAM): RAM do PC 63,1 GB, 14,1 GB livres durante o jogo (34 quando
+  fechado); victory.exe 27,4 GB na RAM, 36,2 GB comprometidos: memoria do titulo 4,7 GB privada + 11,1 GB
+  mapeada; do lado do host 31,2 GB privados (heap da camada, pilhas, driver) + 7,6 GB mapeados; copias na RAM
+  de memoria do titulo 4.836 (7,5 GB); 7,4 GB de RAM compartilhada com a placa em uso. Placa: 14,5 GB em uso
+  de um orcamento de 14,7 (nvidia-smi 15,3 de 16,3). A RAM nao e' o gargalo; a placa e'.
+
+## H62 - VICTORY_LEVELS_ON_DEMAND=1 (run 20261130-193434, zero falhas, 262 s): REFUTADA
+- 17,2 fps (H57 19,6; H56 19,1); espera de GPU 6 ms (1-3 nas outras); "lists in the air" 4,3; espera pelo
+  remapeamento de texturas com pico de 21,8 ms por quadro.
+- O MECANISMO FUNCIONOU: "host copies of title textures take the card's memory level by level tier=4"; 845 vivas
+  de 4.036 feitas; 303 MB dados a 3.708 niveis; 1.791 MB da placa NAO alocados para niveis que o titulo nao
+  guarda (2.094 se todos tivessem memoria).
+- MAS A FILA PIOROU: esperando 7,8-10,5 mil no meio da run (H57: 3,8-5,1 mil); 179 mil texturas enviadas no fim
+  contra 258 mil no mesmo ponto. Logo a fila nao e' falta de sala POR textura: e' a vazao da fila (orcamento de
+  tempo por quadro) mais a placa ja' cheia com o resto - alvos que o jogo renderiza 3,1 GB; copias dos buffers do
+  titulo 3,8 GB; RT ~1,2 GB.
+- LEITURA NOVA de "ESPERANDO SALA": e' um ATRASO da fila (backlog de texturas devidas), nao recusa por
+  capacidade. Por run 116-179 mil texturas sao "let go as idle" e voltam quando o titulo as referencia de novo:
+  e' o "sumir e voltar" visto de perto. Com a placa a 98,6% do orcamento o pool (3,1-3,4 GB de blocos, 0,55-0,88
+  GB livres) nao cresce. O switch volta a 0.
+
+## H63 - VICTORY_D3D12_BACKGROUND=0 (run 20261130-194047, zero falhas, 261 s): O SWITCH NAO PEGA NESTA MAQUINA
+- 19,2 fps; janela pesada identica a da H57 (18,6 x 18,9; preparo 34,8 x 33,6; placa 40,5 x 40,0 ms). O log:
+  "the host's background shader work is switched off (VICTORY_D3D12_BACKGROUND=0) ok=false" - o runtime recusou o
+  SetBackgroundProcessingMode (DISABLE_BACKGROUND_WORK) aqui (Windows 11 26200, driver da NVIDIA); os fios
+  "D3D Background" seguem. INCONCLUSIVA por mecanismo nao engatado: nada a porem tirar do ambiente. Vale para o
+  relato ao fork (o switch do host.rs nao faz nada neste runtime).
+- ESTADO FINAL DA RODADA (H55-H63, nove runs, zero falhas): o ambiente do JOGAR-C13.bat fica o da H57 (os tres
+  padroes do #4138 desligados; sala de texturas 86; niveis por demanda 0). Confirmado hoje: +1 fps pela C13 com
+  os padroes desligados. Refutado: sala em 94 (H61), niveis por demanda (H62). Nao pega: D3D12_BACKGROUND (H63).
+  Descoberto e registrado: as quedas a ~0 fps sao pipelines feitas em jogo em conteudo novo (o livro cresce); a
+  cena pesada e' da placa (52-102 ms); a fila de texturas e' atraso da fila com a placa cheia, nao a linha de sala.
+
+## A PAREDE HOJE (C13, H57-H63; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
   40-44 ms por quadro em ~225 listas, 95% ocupada. 19,1-19,6 fps (H56/H57). A C12 fazia 17,9-18,8; a C11 17,5.
@@ -2094,13 +2138,17 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   em cenas de 5.000 draws) e ve "two frames in flight end to end" como a unica alavanca plausivel - para 15 fps.
   Alavancas REAIS nesta maquina, por retorno medido ou esperado:
   (1) C13 com os tres padroes do #4138 desligados: +1 fps, MEDIDO (H56/H57; JOGAR-C13.bat);
-  (2) livro de pipelines aquecido: tira as paradas de 0,7-3 s (64 s por 10 min na primeira visita a uma cena;
-      117 pipelines entraram no livro com a H59) - H60 mede;
+  (2) livro de pipelines aquecido: tira as paradas de 0,7-3 s no trecho ja' visitado (H60: nenhuma espera nos
+      minutos 1-7; cada run longa acrescenta um trecho ao livro - made=117, +68); o jogador sente so' na
+      primeira visita a um conteudo;
   (3) CPU fora do jogo (Chrome): fechar a aba pesada antes de jogar - decisao do jogador; 24-44% do PC em toda
       run do dia;
-  (4) VICTORY_D3D12_BACKGROUND=0: o driver recompilando shaders ao fundo (0,4-0,7 fio; pico de 1,7) - H61;
-  (5) texturas esperando sala (5-9 mil; 14,4 de 15 GB; somem e voltam): sem alavanca medida - o teto das copias
-      nao e' (H52); a proxima e' a contabilidade das "texturas que o host renderiza" (3,0 GB) e do RT (1,2 GB);
+  (4) VICTORY_D3D12_BACKGROUND=0: o driver recompilando shaders ao fundo (0,4-0,7 fio; pico de 1,7) - H63: o
+      runtime recusa (ok=false) nesta maquina; sem efeito;
+  (5) texturas esperando (5-9 mil; placa a 98,6%; somem e voltam): e' ATRASO da fila com a placa cheia - a linha
+      de sala nao e' (H52: teto das copias; H61: sala em 94) nem o tamanho por textura (H62: niveis por demanda
+      piorou a fila e tirou 2 fps); sobra tirar 1-2 GB do resto (alvos do jogo 3,1 GB; copias dos buffers do
+      titulo 3,8 GB; RT 1,2 GB) - trabalho de codigo do fork ("title memory in place");
   (6) VICTORY_WAIT_SPIN=500 e um nucleo so' para o fio que submete (o fork mediu 20,2-20.5 contra 19,6 num
       laptop de 8 nucleos com os dois; o carve do fork desiste quando o processo nasce com mascara de afinidade,
       como o pipeline lanca) - a medir.

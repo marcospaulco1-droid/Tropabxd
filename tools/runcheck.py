@@ -42,7 +42,8 @@ def last(lines_, pattern):
     return ""
 
 
-def check(run):
+def check(arg):
+    run = arg.replace("\\", "/").removeprefix("runs/").rstrip("/")
     ls = lines(run)
     sm = summary(run)
     get = lambda k: (re.search(k + r":\s*(.*)", sm) or [None, "?"])[1]
