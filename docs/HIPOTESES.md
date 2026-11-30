@@ -1920,6 +1920,17 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   titulo 4,3 GB).
 
 
+## H52 - REFUTADA (run 20261130-165914, zero falhas): VICTORY_CARD_BUFFERS_MB=1536 nao e' a alavanca
+- Teto das copias de buffers do titulo na placa de 2048 para 1536: as copias seguem em 4.386 MB (4.298-4.367
+  nas H50/H51), texturas esperando 2.926 (2.394-2.619), mediana 18,0 (faixa das H50/H51). O numero "copias na
+  placa de buffers do titulo" obedece a outra contabilidade que esse teto - a entender antes de mexer de novo.
+
+## H53 - EM VOO: NADA DEIXADO DE FORA (VICTORY_LEAVE_OUT sem hashes, run de aquecimento dos passes)
+- Correm a relocalizacao de rostos (o defrag do heap de decalques) e a nevoa de calor. Testa a 2a quebra
+  (o jogo tirando de lista vazia, +0x2ab96f: 2x hoje aos 227 e 249 s, sempre no barco) e a imagem; o custo
+  medido do autor: 11,85 ms de GPU por quadro com o passe, e borroes.
+
+
 ## PERGUNTA DO JOGADOR (30/11 16:20): "em algum PR resolveu carregar texturas antes?"
 - SHADERS/PIPELINES: o mecanismo existe (victory warm / preload, PIPELINE_BOOK); aquecemos a lista da abertura
   (3.112) e as primeiras runs de cada traducao ainda compilam no jogo (85-87 shaders, fila de PSOs 23-41);
