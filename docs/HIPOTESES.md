@@ -1925,10 +1925,38 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   nas H50/H51), texturas esperando 2.926 (2.394-2.619), mediana 18,0 (faixa das H50/H51). O numero "copias na
   placa de buffers do titulo" obedece a outra contabilidade que esse teto - a entender antes de mexer de novo.
 
-## H53 - EM VOO: NADA DEIXADO DE FORA (VICTORY_LEAVE_OUT sem hashes, run de aquecimento dos passes)
-- Correm a relocalizacao de rostos (o defrag do heap de decalques) e a nevoa de calor. Testa a 2a quebra
-  (o jogo tirando de lista vazia, +0x2ab96f: 2x hoje aos 227 e 249 s, sempre no barco) e a imagem; o custo
-  medido do autor: 11,85 ms de GPU por quadro com o passe, e borroes.
+## H53 - NADA DEIXADO DE FORA: CONFIRMADA (run 20261130-170520, zero falhas, 266 s)
+- VICTORY_LEAVE_OUT sem hashes: a relocalizacao de rostos RODOU ("CS_DefragHeap_ComputeRelocations since
+  start dispatches=143"), a nevoa de calor tambem. Mediana 18,3 (faixa das H50/H51: 17,9-18,8); preparo 27,1;
+  escritorio 23,3; piscar 2 em 159, zero quedas; rostos limpos e mar turquesa na folha.
+- O CUSTO QUE O AUTOR MEDE (11,85 ms de GPU por quadro) NAO APARECE: o passe roda ~0,5 vez por segundo
+  nestas cenas (143 em 266 s), nao por quadro. Os "borroes" tambem nao apareceram nesta amostra.
+- A 2a QUEBRA (lista vazia, aos 227 e 249 s): passou dos dois pontos sem quebrar - 1 amostra, nao conclui;
+  H54 repete. E' o que o jogador pediu (nada capado): registrado no ambiente da C12 (LEAVE_OUT='none').
+- Texturas esperando 4.253 (H50/H51: 2,4-2,9 mil) - variancia da run ou sala tomada pelo passe; a acompanhar.
+
+## H54 - CONFIRMADA (run 20261130-171149, zero falhas, 260 s): O AMBIENTE FINAL DA C12
+- Mediana 18,2; preparo 25,5; espera de GPU 5,2; copia de volta 9,2; escritorio 22,2; texturas esperando
+  2.525; piscar 3 em 165, zero quedas; a relocalizacao de rostos rodou.
+- QUATRO AMOSTRAS DA C12 FINAL (H50, H51, H53, H54): 18,8 / 17,9 / 18,3 / 18,2 (media 18,3) contra 17,5 da
+  C11 na mesma cena e hora (H42). SEIS RUNS SEGUIDAS SEM FALHA (H49-H54), ~26 minutos de mundo.
+- TUDO LIGADO: RT por hardware (nucleos da placa), luz da agua, arvores, relocalizacao de rostos e nevoa de
+  calor, 25.985 shaders; sem os 4 switches de memoria do sistema do conjunto de benchmark.
+- A TROCA DA BASE DO JOGADOR (C11 -> C12) ESPERA PEDIDO EXPLICITO (AGENTS.md). O JOGAR-C12.bat abre esta
+  configuracao (base: a run 170520) para o jogador comparar.
+
+## A PAREDE HOJE (C12 final, H54; medianas por quadro) E O CAMINHO PARA 60
+  quadro 54,9 ms = preparo 25,5 (relogio de escrita 4, passos das listas ~15 dos quais refreshes 8-10,
+  envio 5) + espera de GPU 5,2 + copia de volta 9,2 (em thread do lado) + resto ~13 (o proprio jogo)
+  Para 60 fps (16,7 ms) cada termo teria de cair 3-3,5x: nao e troca de switch - e' o item 6 da auditoria
+  do fork (bit de sujeira por copia no lugar dos ~6 mil tells por quadro) e o tempo do proprio titulo.
+  Alavancas seguintes, por ordem de retorno esperado:
+  (1) refreshes (8-10 ms): menos tells (item 6) ou custo por tell;
+  (2) relogio de escrita (4 ms): ja com os 64 frames de recusa (REFUSED_KEEP);
+  (3) texturas esperando sala (~2,5 mil): a contabilidade das "copias na placa de buffers do titulo"
+      (4,3 GB, que o teto CARD_BUFFERS_MB nao move - H52) e a fragmentacao do pool (0,6-1,0 GB livres
+      nos blocos);
+  (4) copia de volta (9 ms): ja seletiva (WC_NO_BACK_HW).
 
 
 ## PERGUNTA DO JOGADOR (30/11 16:20): "em algum PR resolveu carregar texturas antes?"

@@ -1,9 +1,10 @@
 # Abre o jogo pela arvore C12 (nvidiafork10: main do fork de 30/11 + nossos consertos, RT POR HARDWARE) com o
 # menu F1 salvo aplicado. O JOGAR-C12.bat chama este script; e' a CANDIDATA - a base oficial segue sendo a C11
 # (JOGAR-C11.bat) ate o jogador pedir a troca (AGENTS.md, decisao de 26/11).
-# Medido em 30/11 (runs 164234 e 164858, nativo 1440p, sem geracao de quadros): mediana 18,8 e 17,9 (C11: 17,5),
-# zero falhas, mar claro (luz da agua), arvores no lugar, RT ligado nos nucleos da placa (VICTORY_HW_RT=1).
-# O ambiente e' o efetivo da run 20261130-164858 (launch.json), ja com o conjunto da arvore; o menu F1 salva em
+# Medido em 30/11 (runs 164234, 164858 e 170520, nativo 1440p, sem geracao de quadros): mediana 18,8, 17,9 e 18,3 (C11: 17,5),
+# zero falhas, mar claro (luz da agua), arvores no lugar, RT ligado nos nucleos da placa (VICTORY_HW_RT=1), e NADA
+# deixado de fora (a relocalizacao de rostos e a nevoa de calor correm, como o jogador pediu).
+# O ambiente e' o efetivo da run 20261130-170520 (launch.json), ja com o conjunto da arvore; o menu F1 salva em
 # %LOCALAPPDATA%\victory\victory-settings.txt (VICTORY_MENU_*), traduzido aqui como o play-foxhound fazia.
 param([switch]$NoMenu)
 
@@ -13,8 +14,8 @@ $exe = "$ws\target-nvidia-fork10\diag\victory.exe"
 $game = "$ws\game\GTA6.Xbox.v1.0.2.1-<jogo>\game_scarlett_master.exe"
 $tree = "$ws\wt-nvidia-fork10"
 
-# A base: o ambiente efetivo da H51 (a run confirmada da C12)
-$base = Get-Content (Join-Path $ws 'runs\20261130-164858\launch.json') -Raw | ConvertFrom-Json
+# A base: o ambiente efetivo da H53 (a run da C12 com nada deixado de fora)
+$base = Get-Content (Join-Path $ws 'runs\20261130-170520\launch.json') -Raw | ConvertFrom-Json
 foreach ($p in $base.environment.PSObject.Properties) {
     if ($null -ne $p.Value -and "$($p.Value)" -ne '') { Set-Item "env:$($p.Name)" "$($p.Value)" }
 }
