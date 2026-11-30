@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::UserData;
 use super::bitcode::{Attr, Bin, Cast, Rmw, Tag, Term, V, pred};
 use super::container::SigElement;
-use super::shader::{Shader, flags};
+use super::shader::{PROMOTED_CBVS, SLOT_PROMOTED_CBV, Shader, flags};
 use crate::ShaderError;
 use crate::gfx10::{Dpp, Fields, NULL, Operand};
 use crate::io::{Attribute, Barycentric, Export, Input, Interp, Io, Target};
@@ -67,6 +67,16 @@ enum Val {
     I32(V),
     Bit(V),
     Missing(Why),
+}
+
+/// Whether table constant buffers are read through root SRVs
+/// (`VICTORY_CBV_ROOT=1`; off by default): a table that holds one is made
+/// afresh for every draw whose constant buffer differs (about 12,000 tables
+/// of ~7 slots a frame, 29.11), while without it the rest of the table is the
+/// same from draw to draw. In the shader cache key while it is on.
+pub fn cbv_root() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CBV_ROOT").is_some_and(|v| v == "1"))
 }
 
 pub(crate) struct Lowered {
@@ -653,6 +663,11 @@ struct Lower<'a> {
     group_barriers: u32,
     #[cfg(test)]
     half_meet_count: u32,
+    /// [`cbv_root`]: table constant buffers (table root parameter, dword)
+    /// given root SRVs, by their root SRV slot.
+    promoted: Vec<(u8, u32, u8, u32)>,
+    /// Table constant buffers read through the table all the same.
+    cbv_table_reads: std::collections::HashSet<(u8, u32)>,
     #[cfg(test)]
     group_sync_blocks: Vec<usize>,
     /// The lifted ray queries (`VICTORY_HW_RT=1`, [`rayquery`]); empty otherwise.
@@ -1921,6 +1936,8 @@ impl<'a> Lower<'a> {
             rq,
             rq_handles: HashMap::new(),
             rq_merge_phis: HashMap::new(),
+            promoted: Vec::new(),
+            cbv_table_reads: std::collections::HashSet::new(),
             #[cfg(test)]
             group_sync_blocks: Vec::new(),
             partial_active: None,
@@ -8001,8 +8018,27 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
-        if let Some(h) = self.constants_raw(site, src)? {
-            for (k, x) in self.raw_dwords(h, addr, count).into_iter().enumerate() {
+        // Only at offsets known now: the snapshot is sized by them.
+        let fixed = match addr {
+            V::Const(_) if matches!(soffset, Operand::Scalar { code: NULL, .. }) && extra.is_none() => {
+                Some((*offset as u32).checked_add(4 * count))
+            }
+            _ => None,
+        };
+        if let Some(Some(end)) = fixed
+            && let Some(slot) = self.promote_cbv(src, end)
+        {
+            // Through its root SRV ([`cbv_root`]): raw dwords.
+            let h = self.s.root_srv_handle(slot);
+            let c = self.cur;
+            for k in 0..count {
+                let off = self.s.m.i32(4 * k);
+                let a = self.s.m.bin(c, Bin::Add, addr, off);
+                let mask = self.s.m.i8(1);
+                let (u, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
+                let r = self.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, self.s.t.res_ret, 139, &[h, a, u, mask, al]);
+                let x = self.s.m.extract(c, r, 0);
+                let x = self.as_int(x);
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
@@ -8599,6 +8635,32 @@ impl<'a> Lower<'a> {
     }
 
     /// The used-resource entry a descriptor loaded from a table falls in.
+    /// The root SRV slot a table constant buffer `src` names is read
+    /// through ([`cbv_root`]), given one at its first such read; `None`: read
+    /// through the table (not a table's, picked by a computed index, or the
+    /// slots are all given).
+    fn promote_cbv(&mut self, src: &Source, end: u32) -> Option<u8> {
+        if !cbv_root() || !matches!(src, Source::Loaded { .. }) {
+            return None;
+        }
+        let u = self.used_kind(src).filter(|u| u.kind == ResourceType::Cbv && u.root == RootType::Table)?;
+        let key = (u.slot, u.table_offset_dwords);
+        // (64 KiB: the most a console constant buffer holds.)
+        if end > 1 << 16 {
+            return None;
+        }
+        if let Some(p) = self.promoted.iter_mut().find(|p| (p.0, p.1) == key) {
+            p.3 = p.3.max(end);
+            return Some(p.2);
+        }
+        if self.promoted.len() >= PROMOTED_CBVS {
+            return None;
+        }
+        let slot = SLOT_PROMOTED_CBV + self.promoted.len() as u8;
+        self.promoted.push((key.0, key.1, slot, end));
+        Some(slot)
+    }
+
     fn used_kind(&self, src: &Source) -> Option<&'a UsedResource> {
         if let Source::Phi { args, .. } | Source::Select { args, .. } | Source::Lanes { args, .. } =
             src
@@ -8808,6 +8870,11 @@ impl<'a> Lower<'a> {
         sampler: bool,
         props: (u32, u32),
     ) -> Result<V, Why> {
+        if props.0 == 13
+            && let Some(u) = self.used_kind(src).filter(|u| u.kind == ResourceType::Cbv && u.root == RootType::Table)
+        {
+            self.cbv_table_reads.insert((u.slot, u.table_offset_dwords));
+        }
         match src {
             Source::Loaded { load, first } => {
                 let key = (self.cur, *load, *first, sampler, props);
