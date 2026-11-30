@@ -13860,6 +13860,8 @@ struct Batch {
     /// (indexes [`Batch::spans`] so no `Arc<Shadow>` is cloned or dropped).
     front_dirty: Vec<(usize, usize, usize)>,
     front_given: Vec<u32>,
+    /// Reusable bitset for parallel refresh sifting (`sift_by`, 1 bit per span).
+    sift_bits: Vec<std::sync::atomic::AtomicU64>,
     gpu_writes_seen: std::collections::HashSet<(usize, usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
     declared: Vec<Declared>,
     declared_at: ByCopy<usize>,
@@ -13933,67 +13935,72 @@ fn front_sift() -> bool {
     crate::toggled!("VICTORY_FRONT_SIFT")
 }
 
-/// [`front_sift`]: filters `(span_idx, from, to)` entries in parallel using
-/// 64-item scoped chunks and a pre-snapshotted `ahead` list (zero `Arc<Shadow>`
-/// clones and zero journal locks per span), preserving order in place.
-fn sift_indexed(
-    dirty: &mut Vec<(usize, usize, usize)>,
-    spans: &[(std::sync::Arc<crate::shadow::Shadow>, usize, usize)],
-    ahead: &[(usize, usize)],
+/// Filters `items` in place in parallel using 64-item scoped chunks and a
+/// reusable packed `AtomicU64` bitset (one `Relaxed` store per chunk, zero
+/// allocations once `bits` has grown). Preserves order and updates `FLUSHES[2]`.
+fn sift_by<T: Sync>(
+    items: &mut Vec<T>,
+    bits: &mut Vec<std::sync::atomic::AtomicU64>,
+    keep: &(dyn Fn(&T) -> bool + Sync),
 ) {
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicU64;
     const SIFT_CHUNK: usize = 64;
-    let keep: Vec<AtomicBool> = (0..dirty.len()).map(|_| AtomicBool::new(false)).collect();
-    crate::shadow::wide_each_scoped(dirty.len(), SIFT_CHUNK, &|lo, hi| {
-        for i in lo..hi {
-            let (idx, from, to) = dirty[i];
-            if !spans[idx].0.nothing_new_with(ahead, from, to - from) {
-                keep[i].store(true, Ordering::Relaxed);
+    let all = items.len();
+    if all == 0 {
+        return;
+    }
+    let words = all.div_ceil(SIFT_CHUNK);
+    if bits.len() < words {
+        bits.resize_with(words, || AtomicU64::new(0));
+    }
+    crate::shadow::wide_each_scoped(all, SIFT_CHUNK, &|lo, hi| {
+        let mut mask = 0u64;
+        for (bit, item) in items[lo..hi].iter().enumerate() {
+            if keep(item) {
+                mask |= 1u64 << bit;
             }
         }
+        bits[lo >> 6].store(mask, Ordering::Relaxed);
     });
-    let all = dirty.len();
     let mut idx = 0usize;
-    dirty.retain(|_| {
-        let keep_one = keep[idx].load(Ordering::Relaxed);
+    items.retain(|_| {
+        let keep_one = (bits[idx >> 6].load(Ordering::Relaxed) >> (idx & 63)) & 1 != 0;
         idx += 1;
         keep_one
     });
-    let skipped = (all - dirty.len()) as u64;
+    let skipped = (all - items.len()) as u64;
     if skipped != 0 {
         FLUSHES[2].fetch_add(skipped, Ordering::Relaxed);
     }
 }
 
+/// [`front_sift`]: filters `(span_idx, from, to)` entries in parallel using
+/// 64-item scoped chunks and a pre-snapshotted `ahead` list (zero `Arc<Shadow>`
+/// clones and zero journal locks per span), preserving order in place.
+#[cfg_attr(not(test), allow(dead_code))]
+fn sift_indexed(
+    dirty: &mut Vec<(usize, usize, usize)>,
+    spans: &[(std::sync::Arc<crate::shadow::Shadow>, usize, usize)],
+    ahead: &[(usize, usize)],
+) {
+    let mut bits = Vec::new();
+    sift_by(dirty, &mut bits, &|&(idx, from, to)| {
+        !spans[idx].0.nothing_new_with(ahead, from, to - from)
+    });
+}
+
 /// [`flush_sift`]: filters out unchanged spans in parallel
 /// using 64-item scoped chunks and a pre-snapshotted `ahead` list (zero
 /// journal locks per span), preserving order and reusing `spans`'s capacity.
+#[cfg_attr(not(test), allow(dead_code))]
 fn sift_spans(
     mut spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
     ahead: &[(usize, usize)],
 ) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
-    use std::sync::atomic::AtomicBool;
-    const SIFT_CHUNK: usize = 64;
-    let keep: Vec<AtomicBool> = (0..spans.len()).map(|_| AtomicBool::new(false)).collect();
-    crate::shadow::wide_each_scoped(spans.len(), SIFT_CHUNK, &|lo, hi| {
-        for i in lo..hi {
-            let (shadow, from, to) = &spans[i];
-            if !shadow.nothing_new_with(ahead, *from, *to - *from) {
-                keep[i].store(true, Ordering::Relaxed);
-            }
-        }
+    let mut bits = Vec::new();
+    sift_by(&mut spans, &mut bits, &|(shadow, from, to)| {
+        !shadow.nothing_new_with(ahead, *from, *to - *from)
     });
-    let all = spans.len();
-    let mut idx = 0usize;
-    spans.retain(|_| {
-        let dirty = keep[idx].load(Ordering::Relaxed);
-        idx += 1;
-        dirty
-    });
-    let skipped = (all - spans.len()) as u64;
-    if skipped != 0 {
-        FLUSHES[2].fetch_add(skipped, Ordering::Relaxed);
-    }
     spans
 }
 
@@ -14511,7 +14518,11 @@ impl Batch {
                 self.front_dirty.push((span_idx, from, to));
             }
             if parallel_sift {
-                sift_indexed(&mut self.front_dirty, &self.spans, &self.ahead_snap);
+                let spans = &self.spans;
+                let ahead_snap = &self.ahead_snap;
+                sift_by(&mut self.front_dirty, &mut self.sift_bits, &|&(idx, from, to)| {
+                    !spans[idx].0.nothing_new_with(ahead_snap, from, to - from)
+                });
             } else {
                 let mut same = crate::shadow::nothing_new_all(
                     self.front_dirty.iter().map(|&(idx, from, to)| (&*self.spans[idx].0, from, to)),
@@ -14534,15 +14545,16 @@ impl Batch {
         lap = std::time::Instant::now();
         let ahead = !kept && self.front_dirty.len() > 1;
         if ahead {
-            let ranges: Vec<(usize, usize)> = self
-                .front_dirty
-                .iter()
-                .filter(|&&(idx, _, _)| self.spans[idx].0.asked_ahead())
-                .map(|&(_, from, to)| (from, to))
-                .collect();
-            FRONT[3].fetch_add(ranges.len() as u64, Ordering::Relaxed);
-            if !ranges.is_empty() {
-                crate::watch::ask_ahead(&ranges);
+            self.ranges.clear();
+            self.ranges.extend(
+                self.front_dirty
+                    .iter()
+                    .filter(|&&(idx, _, _)| self.spans[idx].0.asked_ahead())
+                    .map(|&(_, from, to)| (from, to)),
+            );
+            FRONT[3].fetch_add(self.ranges.len() as u64, Ordering::Relaxed);
+            if !self.ranges.is_empty() {
+                crate::watch::ask_ahead(&self.ranges);
             }
         }
         // The view memory only guarding answers, guarded once here and not by
@@ -14582,7 +14594,10 @@ impl Batch {
         }
         // The time counted is the time it took, not the threads' sum.
         let took = started.elapsed().as_micros() as u64;
-        let summed = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed)).iter().zip(before).map(|(now, was)| now.saturating_sub(was)).collect::<Vec<_>>();
+        let summed = [
+            PREPARING[0].load(Ordering::Relaxed).saturating_sub(before[0]),
+            PREPARING[2].load(Ordering::Relaxed).saturating_sub(before[1]),
+        ];
         PREPARING[2].fetch_sub(summed[1], Ordering::Relaxed);
         PREPARING[0].fetch_sub(summed[0], Ordering::Relaxed);
         PREPARING[0].fetch_add(took, Ordering::Relaxed);
@@ -14780,7 +14795,10 @@ impl Batch {
                 crate::watch::ahead_snapshot_into(&mut self.ahead_snap);
                 snapped = true;
             }
-            self.refreshes = sift_spans(std::mem::take(&mut self.refreshes), &self.ahead_snap);
+            let ahead_snap = &self.ahead_snap;
+            sift_by(&mut self.refreshes, &mut self.sift_bits, &|(shadow, from, to)| {
+                !shadow.nothing_new_with(ahead_snap, *from, *to - *from)
+            });
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
         if many {
@@ -14795,17 +14813,18 @@ impl Batch {
         let ahead = !kept && self.refreshes.len() > 1;
         if ahead {
             let started = std::time::Instant::now();
-            let ranges: Vec<(usize, usize)> = self
-                .refreshes
-                .iter()
-                .filter(|r| r.0.asked_ahead())
-                .map(|r| (r.1, r.2))
-                .collect();
+            self.ranges.clear();
+            self.ranges.extend(
+                self.refreshes
+                    .iter()
+                    .filter(|r| r.0.asked_ahead())
+                    .map(|r| (r.1, r.2)),
+            );
             if many {
-                AMONG[3].fetch_add(ranges.len() as u64, Ordering::Relaxed);
+                AMONG[3].fetch_add(self.ranges.len() as u64, Ordering::Relaxed);
             }
-            if !ranges.is_empty() {
-                crate::watch::ask_ahead(&ranges);
+            if !self.ranges.is_empty() {
+                crate::watch::ask_ahead(&self.ranges);
                 snapped = false;
             }
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -20368,6 +20387,26 @@ mod refresh_tests {
         assert_eq!(unsafe { (copies[6].3.add(160) as *const u32).read() }, 0xEEFF_0011);
 
         crate::watch::ask_once_end();
+    }
+
+    #[test]
+    fn sift_by_handles_multiple_chunks_and_reuses_bitset() {
+        let mut bits = Vec::new();
+        let mut items: Vec<usize> = (0..135).collect();
+        super::sift_by(&mut items, &mut bits, &|&x| x % 5 == 0 || x == 63 || x == 64 || x == 134);
+        assert_eq!(bits.len(), 3);
+        let expected: Vec<usize> = (0..135).filter(|&x| x % 5 == 0 || x == 63 || x == 64 || x == 134).collect();
+        assert_eq!(items, expected);
+
+        // Reuse the grown bitset for a smaller slice (1 word) and an empty one.
+        let mut small: Vec<usize> = (0..10).collect();
+        super::sift_by(&mut small, &mut bits, &|&x| x >= 7);
+        assert_eq!(small, [7, 8, 9]);
+        assert_eq!(bits.len(), 3);
+
+        let mut empty: Vec<usize> = Vec::new();
+        super::sift_by(&mut empty, &mut bits, &|_| true);
+        assert!(empty.is_empty());
     }
 
     /// Synthetic `Batch::refresh_front_spans` microbenchmark: 30 submissions
