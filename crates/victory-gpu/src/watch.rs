@@ -1392,7 +1392,7 @@ fn ask_rest(ranges: &[(usize, usize)]) {
     j.ahead = ahead;
 }
 
-/// `VICTORY_GUARD_FIRST` (on unless `0`): before a flush's updates are
+/// `VICTORY_GUARD_FIRST` (off unless set to `1`): before a flush's updates are
 /// spread over the threads, the view memory of its spans that only guarding
 /// can answer is guarded here, on one thread, once per run of touching
 /// spans. What it finds is noted and published, as [`writes`] does, so each
@@ -1409,7 +1409,7 @@ fn ask_rest(ranges: &[(usize, usize)]) {
 /// span's `writes` faults, is no longer published, and that span guards it
 /// itself, as before.
 pub(crate) fn guard_first(ranges: &mut Vec<(usize, usize)>) {
-    if !crate::toggled!("VICTORY_GUARD_FIRST") || !light() {
+    if !crate::asked_for!("VICTORY_GUARD_FIRST") || !light() {
         return;
     }
     let ahead = journal().ahead.clone();
