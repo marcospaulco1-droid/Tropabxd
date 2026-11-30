@@ -1661,12 +1661,13 @@ fn held_left_out(what: &str, dst: This, src: This) {
 /// level written where the type goes, 0 to 8). There the word is what the
 /// title meant for the index: a subresource of the texture's, it is taken
 /// for one; anything else, `None`, and the copy is left out (said once).
+/// With the location: whether the word was taken for the index.
 #[cfg(windows)]
-fn typed(l: CopyLocation) -> Option<CopyLocation> {
+fn typed(l: CopyLocation) -> Option<(CopyLocation, bool)> {
     const FOOTPRINT: u32 = 1;
     let on_texture = crate::resource::host_resource(l.resource);
     if l.kind <= FOOTPRINT && !(l.kind == FOOTPRINT && on_texture.is_some()) {
-        return Some(l);
+        return Some((l, false));
     }
     let Some(texture) = on_texture else {
         untyped(l, true, None);
@@ -1683,7 +1684,7 @@ fn typed(l: CopyLocation) -> Option<CopyLocation> {
     let mut typed = l;
     typed.kind = 0;
     typed.footprint.offset = u64::from(l.kind);
-    Some(typed)
+    Some((typed, true))
 }
 
 /// [`typed`]: the location that was not one, whether the copy was left out,
@@ -1736,7 +1737,8 @@ extern "system" fn copy_texture_region(
         // The host copies' subresources ([`held_sub`]); `dst` and `src` keep
         // the title's, which the placed twins and the bakes below read.
         // (A texture's location whose type word is no type: [`typed`].)
-        let (Some(dst), Some(src)) = (typed(dst), typed(src)) else {
+        let src_word = src.kind;
+        let (Some((dst, dst_untyped)), Some((src, _))) = (typed(dst), typed(src)) else {
             return;
         };
         let host_at = |l: &CopyLocation| {
@@ -1921,6 +1923,37 @@ extern "system" fn copy_texture_region(
         };
         // SAFETY: a live texture.
         let dst_extent = sub_extent(&unsafe { to.GetDesc() }, dst_at as u32);
+        // (A destination whose type word was its index (`dst_untyped`): the
+        // call site may write its locations with no type word at all, the
+        // index where the type goes, and the source's index is then its type
+        // word, not the word behind it (the tail of run 132848: a 9-level
+        // destination from the source's levels 3 to 11, or its level 0 nine
+        // times). The extents say which reading: the one whose source is as
+        // large as the destination's, when the other is not.)
+        let (mut src_at, mut src_extent) = (src_at, src_extent);
+        if dst_untyped && src_word != FOOTPRINT && src_word as u64 != src_at {
+            let whole = |s: Option<([u32; 3], u32)>| {
+                s.zip(dst_extent).is_some_and(|(s, d)| fit_copy(s, d, [x, y, z], asked) == Fit::AsAsked)
+            };
+            // SAFETY: a live texture.
+            let behind = crate::resource::host_resource(src.resource).and_then(|t| sub_extent(&unsafe { t.GetDesc() }, src_word));
+            if whole(behind) && !whole(src_extent) {
+                static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n <= 8 {
+                    tracing::warn!(
+                        so_far = n,
+                        source = ?src.resource,
+                        type_word = src_word,
+                        index_behind = src_at,
+                        "a texture copy's source is read by its type word: its extent is the destination's, the index behind it is not"
+                    );
+                }
+                src_at = u64::from(src_word);
+                src_extent = behind;
+                from.footprint.offset = src_at;
+            }
+        }
         let fitted = match (src_extent, dst_extent) {
             (Some(s), Some(d)) => fit_copy(s, d, [x, y, z], asked),
             _ => Fit::AsAsked,
