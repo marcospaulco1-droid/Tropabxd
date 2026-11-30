@@ -85,6 +85,9 @@ pub(crate) struct Staging {
     /// detiling (a bit a level; the staging buffer holds zeros for the
     /// others), and what that was judged by ([`Staging::judgement`]).
     detiled: std::sync::atomic::AtomicU32,
+    /// Whether the cap (`VICTORY_TEXTURE_MAX`) took levels from it, and
+    /// was counted for it.
+    capped: std::sync::atomic::AtomicBool,
     judged: [std::sync::atomic::AtomicU64; 2],
     /// For such a texture: when an upload last left a held level without
     /// tiles (`crate::host::moment`, never 0; 0: none did). The upload is
@@ -646,6 +649,9 @@ fn waited<T>(slot: usize, f: impl FnOnce() -> T) -> T {
     let started = std::time::Instant::now();
     let out = f();
     REFRESH_WAITS[slot].fetch_add(started.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    if slot == 2 {
+        crate::longframe::since(crate::longframe::at::REFRESH_STILL, started);
+    }
     out
 }
 
@@ -755,8 +761,8 @@ pub(crate) fn let_go_idle() {
 pub(crate) fn let_go_staging(idle_ms: u64) -> (u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
-    let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = map.as_mut() else {
+    let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(map) = staging.as_mut() else {
         return (0, 0);
     };
     if map.is_empty() {
@@ -764,19 +770,31 @@ pub(crate) fn let_go_staging(idle_ms: u64) -> (u64, u64) {
     }
     // A list that recorded an upload or a check holds the staging until it
     // is reset: one only the table holds is named by no list, recorded or
-    // running.
+    // running. Retire outside the table lock so GPU-safe deferred drops work
+    // even while flights are in the air (`VICTORY_SWEEP_ASYNC`).
     let (mut went, mut bytes) = (0u64, 0u64);
-    map.retain(|_, s| {
-        let keep = Arc::strong_count(s) > 1
-            || !crate::host::long_ago(s.used.load(Relaxed), idle_ms, IDLE_FRAMES);
-        if !keep {
+    let mut gone = Vec::new();
+    let keys: Vec<usize> = map
+        .iter()
+        .filter_map(|(&k, s)| {
+            let idle = Arc::strong_count(s) == 1
+                && crate::host::long_ago(s.used.load(Relaxed), idle_ms, IDLE_FRAMES);
+            idle.then_some(k)
+        })
+        .collect();
+    for k in keys {
+        if let Some(s) = map.remove(&k) {
             LET_GO[0].fetch_add(1, Relaxed);
             LET_GO[1].fetch_add(s.bytes, Relaxed);
             went += 1;
             bytes += s.bytes;
+            gone.push(s);
         }
-        keep
-    });
+    }
+    drop(staging);
+    for s in gone {
+        crate::host::retire(s);
+    }
     if went > 0 {
         crate::host::trail(|| format!("sweep: {went} staging buffers of textures let go ({} KiB), held by no list", bytes >> 10));
     }
@@ -785,12 +803,13 @@ pub(crate) fn let_go_staging(idle_ms: u64) -> (u64, u64) {
 
 /// Textures the host GPU wrote by a copy or resolve: their contents are on
 /// the host, not in title memory, which stays as it was.
-static HOST_WRITTEN: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
+// RwLock: asked of every texture read on every recording thread, written rarely (upstream PR #2226).
+static HOST_WRITTEN: std::sync::RwLock<Option<std::collections::HashSet<usize>>> = std::sync::RwLock::new(None);
 
 /// A host copy or resolve writes `resource`.
 pub(crate) fn host_written(resource: This) {
     let new = {
-        let mut set = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut set = HOST_WRITTEN.write().unwrap_or_else(|e| e.into_inner());
         set.get_or_insert_with(Default::default).insert(resource as usize)
     };
     // Diagnostics (run 177): where its title memory is, for placed views
@@ -979,7 +998,7 @@ pub(crate) fn placed_in_host_written(address: u64, desc: &[u32; 14]) {
 /// memory.
 pub(crate) fn host_wrote(resource: usize) -> bool {
     HOST_WRITTEN
-        .lock()
+        .read()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some_and(|set| set.contains(&resource))
@@ -991,7 +1010,7 @@ pub(crate) fn forget(resource: usize) {
     if let Some(map) = map.as_mut() {
         map.remove(&resource);
     }
-    let mut set = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut set = HOST_WRITTEN.write().unwrap_or_else(|e| e.into_inner());
     if let Some(set) = set.as_mut() {
         set.remove(&resource);
     }
@@ -1122,7 +1141,7 @@ thread_local! {
 pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     let first = if crate::resource::held_only() { first } else { 0 };
     let host_written = HOST_WRITTEN
-        .lock()
+        .read()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some_and(|set| set.contains(&(resource as usize)));
@@ -1357,7 +1376,7 @@ pub(crate) struct PreludeUpload {
 
 /// Whether a host copy or resolve has written the title's texture `resource`.
 fn is_host_written(resource: usize) -> bool {
-    HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| set.contains(&resource))
+    HOST_WRITTEN.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| set.contains(&resource))
 }
 
 /// `VICTORY_PRELUDE_RECHECK=0`: a prelude upload is not checked again at
@@ -2032,6 +2051,27 @@ impl Staging {
                 }
             }
         }
+        // The cap (`crate::tiles`): the largest levels are not the card's.
+        let skip = crate::tiles::skip_levels(
+            self.layout.desc.width,
+            self.layout.desc.height,
+            mips.len() as u32,
+            crate::tiles::cap(),
+        );
+        if skip > 0 {
+            let kept = held & !((1u32 << skip) - 1);
+            if kept != 0 {
+                let dropped = held & !kept;
+                if !self.capped.swap(true, std::sync::atomic::Ordering::Relaxed) && dropped != 0 {
+                    let bytes: u64 = (0..skip as usize)
+                        .filter(|&l| dropped & (1 << l) != 0)
+                        .map(|l| if l == 0 { self.layout.slice_size } else { mips[l - 1].offset } - mips[l].offset)
+                        .sum();
+                    crate::tiles::note_capped(dropped.count_ones(), bytes);
+                }
+                return kept;
+            }
+        }
         held
     }
 
@@ -2142,6 +2182,7 @@ impl Staging {
         let whole = std::time::Instant::now();
         let read = self.refresh_timed();
         REFRESH_WAITS[3].fetch_add(whole.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        crate::longframe::since(crate::longframe::at::REFRESH, whole);
         read
     }
 
@@ -2463,19 +2504,38 @@ impl Staging {
 
     /// On the card's way: records in `list` (the prelude of a list of
     /// submission `submission`) the detiling of the staging buffer, unless
-    /// a prelude of the same submission already did. False if nothing was
-    /// recorded.
-    pub(crate) fn record_detile(&self, list: &ID3D12GraphicsCommandList, submission: u64) -> bool {
+    /// Claims GPU detiling of this staging buffer for `submission` once per
+    /// submission so serial prelude planning preserves GPU command-list order
+    /// even when preludes record in parallel (`VICTORY_PARALLEL_PRELUDE`).
+    pub(crate) fn claim_detile(&self, submission: u64) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        let (Some(gpu), Some(detiler)) = (&self.gpu, crate::gpudetile::detiler()) else {
+        let Some(gpu) = &self.gpu else {
             return false;
         };
-        if gpu.recorded.swap(submission, Relaxed) == submission {
+        if crate::gpudetile::detiler().is_none() {
             return false;
         }
+        gpu.recorded.swap(submission, Relaxed) != submission
+    }
+
+    /// Records the GPU detile previously claimed by [`Self::claim_detile`].
+    pub(crate) fn record_detile_claimed(&self, list: &ID3D12GraphicsCommandList) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (Some(gpu), Some(detiler)) = (&self.gpu, crate::gpudetile::detiler()) else {
+            return;
+        };
         crate::gpudetile::record(list, detiler, &self.buffer, &gpu.linear, &gpu.jobs);
         crate::gpudetile::STATS[0].fetch_add(1, Relaxed);
         crate::gpudetile::STATS[1].fetch_add(gpu.jobs.len() as u64, Relaxed);
+    }
+
+    /// a prelude of the same submission already did. False if nothing was
+    /// recorded.
+    pub(crate) fn record_detile(&self, list: &ID3D12GraphicsCommandList, submission: u64) -> bool {
+        if !self.claim_detile(submission) {
+            return false;
+        }
+        self.record_detile_claimed(list);
         true
     }
 
@@ -2715,14 +2775,11 @@ pub(crate) fn staged(resource: This, ask: bool) -> Option<(u64, bool)> {
     Some((s.read as u64, whole))
 }
 
-/// Whether all of `[at, at + len)` is mapped: by the runtime's views of
-/// physical pages where any lies there (as [`mapped_bytes`] asks), else by
-/// asking Windows ([`committed`]).
+/// Physical views can prove full coverage. Check ordinary committed
+/// memory as well when the views do not cover the range.
 fn all_there(at: *const u8, len: usize) -> bool {
-    match by_views().then(|| crate::inplace::shown_bytes(at as usize, len)).flatten() {
-        Some(there) => there >= len as u64,
-        None => committed(at, len),
-    }
+    (by_views() && crate::inplace::shown_bytes(at as usize, len).is_some_and(|there| there >= len as u64))
+        || committed(at, len)
 }
 
 /// Whether how much of title memory is mapped is asked of the runtime's
@@ -3106,6 +3163,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         expected: std::sync::atomic::AtomicU64::new(0),
         on_demand,
         detiled: std::sync::atomic::AtomicU32::new(0),
+        capped: std::sync::atomic::AtomicBool::new(false),
         judged: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
         waiting: std::sync::atomic::AtomicU64::new(0),
         exact: std::sync::atomic::AtomicBool::new(BAKING.get()),
@@ -3143,6 +3201,37 @@ mod title_memory_tests {
         crate::inplace::views_gone(at, 4 * BLOCK);
         // SAFETY: our reservation, released whole.
         unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn sparse_read_keeps_committed_bytes_outside_registered_views() {
+        use windows_sys::Win32::System::Memory::*;
+        const BLOCK: usize = 64 << 10;
+        // SAFETY: this test owns the reservation and only writes committed blocks.
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), 5 * BLOCK, MEM_RESERVE, PAGE_NOACCESS).cast::<u8>();
+            assert!(!at.is_null());
+            for (block, value) in [(0, 0x11), (2, 0x22), (3, 0x33), (4, 0x44)] {
+                let page = at.add(block * BLOCK);
+                assert_eq!(VirtualAlloc(page.cast(), BLOCK, MEM_COMMIT, PAGE_READWRITE), page.cast());
+                page.write_bytes(value, BLOCK);
+            }
+            crate::title_memory_view(at as usize + 2 * BLOCK, BLOCK, at as usize, 0);
+            crate::title_memory_view(at as usize + 4 * BLOCK, BLOCK, at as usize, BLOCK as u64);
+            let mut out = vec![0xee; 5 * BLOCK];
+            let got = crate::host::read_there(at, &mut out);
+            let all_there = super::all_there(at.add(2 * BLOCK), 3 * BLOCK);
+            let with_hole = super::all_there(at, 5 * BLOCK);
+            crate::inplace::views_gone(at as usize, 5 * BLOCK);
+            assert_ne!(VirtualFree(at.cast(), 0, MEM_RELEASE), 0);
+
+            assert_eq!(got, 4 * BLOCK);
+            for (part, value) in out.chunks_exact(BLOCK).zip([0x11, 0, 0x22, 0x33, 0x44]) {
+                assert!(part.iter().all(|&byte| byte == value));
+            }
+            assert!(all_there);
+            assert!(!with_hole);
+        }
     }
 
     /// Title memory whose tail is reserved and not committed reads through

@@ -341,6 +341,19 @@ impl Recording {
         }
     }
 
+    /// Waits until it is translated, or until `until`: whether it is.
+    pub(crate) fn wait_until(&self, until: std::time::Instant) -> bool {
+        let mut inner = held(&self.inner);
+        while !self.done() {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            inner = self.moved.wait_timeout(inner, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        true
+    }
+
     /// The list of ours it went to (null: it was never begun).
     pub(crate) fn back(&self) -> This {
         held(&self.inner).back as This
@@ -487,6 +500,20 @@ fn back_list(kind: u32) -> This {
     list
 }
 
+/// How many of the `threads` translate now (`VICTORY_THIN_ACTIVE`, all when
+/// unset; in diagnostics builds `VICTORY_AB`'s `VICTORY_THIN_MORE` turns all
+/// of them on), so that counts can be compared within one run.
+fn active(threads: usize) -> usize {
+    #[cfg(feature = "diagnostics")]
+    if crate::ab::pick("VICTORY_THIN_MORE") == Some(true) {
+        return threads;
+    }
+    static ACTIVE: OnceLock<usize> = OnceLock::new();
+    *ACTIVE.get_or_init(|| {
+        std::env::var("VICTORY_THIN_ACTIVE").ok().and_then(|v| v.trim().parse().ok()).map_or(threads, |n: usize| n.clamp(1, threads))
+    })
+}
+
 fn start() {
     let threads = std::env::var("VICTORY_THIN_THREADS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8usize).clamp(1, 32);
     for i in 0..threads {
@@ -494,6 +521,10 @@ fn start() {
             crate::cores::keep_list_worker("victory-list");
             crate::queue::no_drain_here();
             loop {
+                // Past the active count: not waiting on WORK, so no wake-up is lost to it.
+                while i >= active(threads) {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
                 let recording = {
                     let mut ready = held(&READY);
                     loop {

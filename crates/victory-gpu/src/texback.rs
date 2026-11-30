@@ -518,31 +518,89 @@ fn with_tiled_scratch<R>(size: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
     })
 }
 
-/// Once the list has run, tile its texels back into the same title allocation.
+/// Whether texture read-backs are written into title memory by a thread of
+/// their own (`VICTORY_TEXBACK_ASYNC=1`; off by default: written where they land).
+///
+/// Writing one takes the lock against mapping changes
+/// ([`crate::watch::title_memory_reading`]), and while the title streams the
+/// world it changes mappings all the time: on the thread that lands
+/// submissions the wait for that lock stood 100-400 ms in some frames
+/// (run 5 of the 16 GB machine, RTX 3060: "textures shaders wrote" in the
+/// read-backs line, two to ten 350 KB water maps a frame), and with it the
+/// landing of everything else. Here the landing thread only copies the
+/// texels out of the read-back buffer; the waiting, tiling and writing go to
+/// [`writer`]. Of several copies of one texture waiting there only the newest
+/// is written: the title reads the frame before at most, which it may on the
+/// console too.
+pub(crate) fn asynchronous() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXBACK_ASYNC").is_some_and(|v| v == "1"))
+}
+
+/// A read-back's texels taken out of its buffer, to be tiled into title memory.
+struct Landing {
+    footprints: Arc<Footprints>,
+    layout: victory_formats::texture::Layout,
+    ticket: Arc<Ticket>,
+    /// The read-back buffer's bytes, from 0 to the end of its last subresource.
+    data: Vec<u8>,
+}
+
+/// Once the list has run, tile its texels back into the same title allocation
+/// (on [`writer`]'s thread when [`asynchronous`]).
 pub(crate) fn land(back: &Back) {
-    static COPIED: AtomicU64 = AtomicU64::new(0);
-    static STALE: AtomicU64 = AtomicU64::new(0);
-    let _mapping = crate::watch::title_memory_reading();
-    let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
     if !back.ticket.valid.load(Ordering::Acquire) {
-        let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
-        if skipped.is_power_of_two() {
-            tracing::info!(skipped, "skipping texture readbacks whose title allocation changed");
-        }
+        stale();
         return;
     }
-    let (at, end) = back.range();
-    let size = end - at;
-    let data = back.buffer.data();
     let capacity = back.buffer.capacity() as usize;
+    // SAFETY: a persistently mapped read-back buffer of ours, written by the
+    // list that has run; the copy leaves the buffer free for the next read.
+    let data = unsafe { std::slice::from_raw_parts(back.buffer.data(), capacity) }.to_vec();
+    let landing = Landing {
+        footprints: back.footprints.clone(),
+        layout: back.layout.clone(),
+        ticket: back.ticket.clone(),
+        data,
+    };
+    match asynchronous().then(writer).flatten() {
+        Some(writer) => writer.send(landing),
+        None => write(&landing),
+    }
+}
+
+fn stale() {
+    static STALE: AtomicU64 = AtomicU64::new(0);
+    let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
+    if skipped.is_power_of_two() {
+        tracing::info!(skipped, "skipping texture readbacks whose title allocation changed");
+    }
+}
+
+/// Tiles a read-back's texels into its title allocation.
+fn write(landing: &Landing) {
+    use crate::land::{count, spent, stat};
+    static COPIED: AtomicU64 = AtomicU64::new(0);
+    let asked = std::time::Instant::now();
+    let _mapping = crate::watch::title_memory_reading();
+    let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
+    let working = spent(stat::TB_WAIT, asked);
+    if !landing.ticket.valid.load(Ordering::Acquire) {
+        stale();
+        return;
+    }
+    let (at, end) = (landing.ticket.at, landing.ticket.end);
+    let size = end - at;
+    let data = landing.data.as_ptr();
+    let capacity = landing.data.len();
     let landed = with_tiled_scratch(size, |tiled| {
         // Keep title bytes the subresources do not cover.
         if !crate::host::read_into(at as *const u8, tiled) {
             return false;
         }
         let title = same().then(|| tiled.to_vec());
-        for (i, (footprint, rows)) in back.footprints.subresources.iter().enumerate() {
-            let mips = back.footprints.mips;
+        for (i, (footprint, rows)) in landing.footprints.subresources.iter().enumerate() {
+            let mips = landing.footprints.mips;
             let (mip, slice) = (i as u32 % mips, i as u32 / mips);
             let f = footprint.Footprint;
             let pitch = f.RowPitch as usize;
@@ -551,10 +609,10 @@ pub(crate) fn land(back: &Back) {
             if offset.saturating_add(len) > capacity {
                 return false;
             }
-            // SAFETY: persistently mapped `D3D12_HEAP_TYPE_READBACK` buffer of
-            // `capacity` bytes, written by the GPU list whose fence has completed.
+            // SAFETY: the read-back buffer's bytes, taken when the landing was
+            // made, written by the GPU list whose fence has completed.
             let linear = unsafe { std::slice::from_raw_parts(data.add(offset), len) };
-            if let Err(e) = back.layout.tile(tiled, mip, slice, linear, pitch, pitch * (*rows as usize)) {
+            if let Err(e) = landing.layout.tile(tiled, mip, slice, linear, pitch, pitch * (*rows as usize)) {
                 static ONCE: std::sync::Once = std::sync::Once::new();
                 ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
                 return false;
@@ -578,6 +636,11 @@ pub(crate) fn land(back: &Back) {
         }
         true
     });
+    spent(stat::TB_WORK, working);
+    if asynchronous() {
+        crate::longframe::since(crate::longframe::at::TEXBACK_WRITE, asked);
+    }
+    count(stat::TB_WRITTEN, 1);
     if !landed {
         return;
     }
@@ -598,12 +661,58 @@ static SAME: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a landing puts only the bytes that differ from title memory
 /// (`VICTORY_TEXBACK_SAME=1`; off by default). Each landing is tiled and
-/// written before the title is told its submission ran.
+/// written whole without it.
 fn same() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::switch::on("VICTORY_TEXBACK_SAME"))
 }
 
+/// The thread that writes read-backs into title memory, and what waits for it.
+struct Writer {
+    /// By title address: the newest landing for that allocation.
+    waiting: Mutex<std::collections::HashMap<usize, Landing>>,
+    more: std::sync::Condvar,
+}
+
+impl Writer {
+    fn send(&self, landing: Landing) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if waiting.insert(landing.ticket.at, landing).is_some() {
+            crate::land::count(crate::land::stat::TB_REPLACED, 1);
+        }
+        drop(waiting);
+        self.more.notify_one();
+    }
+}
+
+/// The writer, if its thread could be started (if not, landings are written
+/// where they are made, as before).
+fn writer() -> Option<&'static Writer> {
+    static WRITER: OnceLock<Option<&'static Writer>> = OnceLock::new();
+    *WRITER.get_or_init(|| {
+        let writer: &'static Writer =
+            Box::leak(Box::new(Writer { waiting: Mutex::new(std::collections::HashMap::new()), more: std::sync::Condvar::new() }));
+        let started = std::thread::Builder::new().name("texture read-backs".into()).spawn(move || loop {
+            let batch: Vec<Landing> = {
+                let mut waiting = writer.waiting.lock().unwrap_or_else(|e| e.into_inner());
+                while waiting.is_empty() {
+                    waiting = writer.more.wait(waiting).unwrap_or_else(|e| e.into_inner());
+                }
+                waiting.drain().map(|(_, landing)| landing).collect()
+            };
+            for landing in &batch {
+                write(landing);
+            }
+        });
+        match started {
+            Ok(_) => Some(writer),
+            Err(e) => {
+                tracing::warn!(error = %e, "no thread for texture read-backs: they are written where they land");
+                None
+            }
+        }
+    })
+}
 
 #[cfg(test)]
 mod tests {

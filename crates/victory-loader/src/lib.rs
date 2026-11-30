@@ -37,6 +37,7 @@ pub mod prepare;
 pub(crate) mod publish;
 pub mod resolve;
 pub mod scenes;
+pub mod teleport;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
 #[cfg(all(windows, feature = "diagnostics"))]

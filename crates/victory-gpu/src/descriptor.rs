@@ -881,8 +881,7 @@ static SYNC_SHORT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// records before the place are taken as they were read.
 #[cfg(windows)]
 fn sync_in_place() -> bool {
-    #[cfg(any(feature = "diagnostics", feature = "ab"))]
-    if let Some(on) = crate::ab::pick("VICTORY_SYNC_IN_PLACE") {
+    if let Some(on) = crate::ab_pick!("VICTORY_SYNC_IN_PLACE") {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -936,8 +935,7 @@ const SYNC_AT_A_TIME_FINE: usize = 64;
 /// time, their run city4).
 #[cfg(windows)]
 fn sync_jobs() -> (usize, usize) {
-    #[cfg(any(feature = "diagnostics", feature = "ab"))]
-    if let Some(fine) = crate::ab::pick("VICTORY_SYNC_FINE") {
+    if let Some(fine) = crate::ab_pick!("VICTORY_SYNC_FINE") {
         return if fine { (SYNC_PAGES_FINE, SYNC_AT_A_TIME_FINE) } else { (SYNC_PAGES, SYNC_AT_A_TIME) };
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -968,6 +966,7 @@ static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomi
 #[cfg(windows)]
 pub(crate) fn sync_line(frames: f64) {
     crate::heap_hooks::line(frames);
+    host::glitch_line(frames);
     let [twins, moved, lost] = [0, 1, 2].map(|i| host::TWINS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
     if twins > 0 {
         tracing::info!(
@@ -1130,6 +1129,31 @@ pub(crate) fn release_dynamic_batch(ranges: &[(usize, u64, u32, u32)], retire_re
         if let Some(host) = host_for(heap) {
             host.release_batch(id, group.iter().map(|&(_, _, first, n)| (first, n)), retire_resources);
         }
+    }
+}
+
+/// Gives back dynamic slot ranges recorded on `entries` (`(heap, id, first, n)`),
+/// taking `SHADER_HEAPS` once and batching consecutive entries per `(heap, id)`.
+#[cfg(windows)]
+pub(crate) fn release_dynamic_many(entries: &[(usize, u64, u32, u32)]) {
+    if entries.is_empty() {
+        return;
+    }
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut i = 0;
+    while i < entries.len() {
+        let (heap, id, _, _) = entries[i];
+        let mut j = i + 1;
+        while j < entries.len() && entries[j].0 == heap && entries[j].1 == id {
+            j += 1;
+        }
+        if heaps.iter().any(|&(_, _, h)| h == heap)
+            // SAFETY: registered heaps are live (removed when dropped).
+            && let Some(Some(host)) = unsafe { &*(heap as *const Heap) }.host.get()
+        {
+            host.release_many(id, entries[i..j].iter().map(|&(_, _, first, n)| (first, n)));
+        }
+        i = j;
     }
 }
 

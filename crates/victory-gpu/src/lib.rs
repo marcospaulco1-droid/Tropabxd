@@ -61,6 +61,8 @@ mod heap_marks;
 #[cfg(windows)]
 pub mod heap_hooks;
 #[cfg(windows)]
+pub mod hdr;
+#[cfg(windows)]
 mod host;
 #[cfg(windows)]
 pub use host::{settings_pad_capture, settings_pad_key};
@@ -100,6 +102,7 @@ mod port;
 mod port_cbv;
 #[cfg(windows)]
 mod land;
+pub mod longframe;
 pub mod list;
 #[cfg(windows)]
 pub mod loading;
@@ -152,8 +155,9 @@ pub mod streamline;
 pub mod upscale_fallback;
 mod switch;
 mod hot;
-// Also in builds with the `ab` feature alone (A/B in a release build).
-#[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
+// In every Windows build: `switch`'s macros ask it (`crate::ab_pick!`), release
+// and diagnostics alike.
+#[cfg(windows)]
 mod ab;
 #[cfg(windows)]
 mod tdr;
@@ -186,7 +190,7 @@ pub use upload::reserve_space as reserve_upload_space;
 
 /// Whether `switch` is on now, if it is one of those `VICTORY_AB` turns on and
 /// off while the title runs (`ab`).
-#[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
+#[cfg(windows)]
 pub fn switched(switch: &str) -> Option<bool> {
     ab::pick(switch)
 }

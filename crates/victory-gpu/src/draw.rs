@@ -689,6 +689,10 @@ pub(crate) struct State {
     /// Tables made afresh in this list: (table, slot count, contents) → first
     /// dynamic slot.
     fresh_tables: std::collections::HashMap<(u64, u32, u64), FreshTable, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
+    /// Snapshots of promoted constant buffers in this list (`VICTORY_CBV_ROOT`):
+    /// (address, bytes, bytes read) → GPU address. Taken at submission, so one
+    /// per range serves every draw of the list, as a fresh table does.
+    promoted_snapshots: std::collections::HashMap<(usize, usize, usize), u64, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
     /// The dynamic slots the list holds: title heap, host heap id, first,
     /// count; given back when the list has run, is reset or released.
     dynamic: Vec<(usize, u64, u32, u32)>,
@@ -955,6 +959,7 @@ impl State {
             SharedTables::let_go(heap, id, first, retire_resources);
         }
         self.fresh_tables.clear();
+        self.promoted_snapshots.clear();
         self.recording = 0;
         self.root_srv_slots.clear();
         self.root_uav_slots.clear();
@@ -1104,6 +1109,19 @@ pub(crate) static HEAP_SPLIT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// Passes after which every buffer slot of the heap was looked at again.
 const HEAP_ROUND: u64 = 16;
+
+/// [`HEAP_ROUND`], or `VICTORY_HEAP_ROUND` (passes): each pass looks at a
+/// part of the slots not written, as `heap_spread` says, and that part was
+/// most of the pass's 28 ms of the helpers' CPU a frame (profile of 29.11).
+/// `VICTORY_AB=…,VICTORY_HEAP_ROUND_LONG` switches between it and 64.
+fn heap_round() -> u64 {
+    #[cfg(feature = "diagnostics")]
+    if let Some(long) = crate::ab::pick("VICTORY_HEAP_ROUND_LONG") {
+        return if long { 64 } else { HEAP_ROUND };
+    }
+    static ROUND: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *ROUND.get_or_init(|| std::env::var("VICTORY_HEAP_ROUND").ok().and_then(|v| v.trim().parse().ok()).filter(|n| *n >= 1).unwrap_or(HEAP_ROUND))
+}
 
 /// Whether the slots looked at again for no write are a part of them at
 /// every pass, each slot at every sixteenth (`VICTORY_HEAP_SPREAD=0`: all of
@@ -1881,13 +1899,14 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     let mut kept = host.buffer_sweep.lock().unwrap_or_else(|e| e.into_inner());
     let BufferSweep { passes, ranges, unwatched, last_spans } = &mut *kept;
     let changed = host.buffer_changes();
-    let all = *passes == 0 || (*passes % HEAP_ROUND == 0 && !heap_spread());
+    let round = heap_round();
+    let all = *passes == 0 || (*passes % round == 0 && !heap_spread());
     let mut slots = if all {
         ranges.clear();
         host.buffer_slots()
     } else if heap_spread() {
         // The written ones, and this pass's part of the others.
-        let (part, parts) = ((*passes % HEAP_ROUND) as u32, HEAP_ROUND as u32);
+        let (part, parts) = ((*passes % round) as u32, round as u32);
         ranges.forget_part(part, parts);
         let mut slots = host.buffer_slots_of(part, parts);
         slots.extend(changed);
@@ -2131,6 +2150,7 @@ impl State {
         self.host_heaps = [0; 2];
         self.host_heaps_set = false;
         self.fresh_tables.clear();
+        self.promoted_snapshots.clear();
         self.root_srv_slots.clear();
         self.root_uav_slots.clear();
         self.root_views.clear();
@@ -3047,6 +3067,30 @@ impl State {
                         }
                         continue;
                     }
+                    if srv
+                        && let Some(p) = t.host.promoted_cbvs.iter().find(|p| p.root_slot == slot)
+                    {
+                        // A table's constant buffer read through a root SRV
+                        // (`VICTORY_CBV_ROOT`): its bytes as they are now.
+                        let gpu = self.promoted_constants(list, p, compute);
+                        #[cfg(feature = "diagnostics")]
+                        table_stats(if gpu.is_some() { 8 } else { 9 }, 1, 0);
+                        let Some(gpu) = gpu else {
+                            once!("a promoted constant buffer whose table names none: the draw is dropped");
+                            return false;
+                        };
+                        {
+                            // SAFETY: an open list; the list holds the buffer.
+                            unsafe {
+                                if compute {
+                                    l.SetComputeRootShaderResourceView(param, gpu);
+                                } else {
+                                    l.SetGraphicsRootShaderResourceView(param, gpu);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if srv && matches!(slot, victory_shader::emit::SLOT_TABLE_STRIDES | victory_shader::emit::SLOT_VIEW_ADDRESSES) {
                         // Reading descriptor metadata does not need the underlying buffers uploaded.
                         let offset = if slot == victory_shader::emit::SLOT_VIEW_ADDRESSES {
@@ -3236,6 +3280,8 @@ impl State {
             let len = s.left(a).min(limit);
             s.refresh(list, a, len);
             if writes {
+                #[cfg(feature = "diagnostics")]
+                crate::host::wide_write(a, len, pipeline);
                 s.shader_writes(list, a, len, pipeline);
             }
         };
@@ -5056,7 +5102,7 @@ impl State {
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, DEPTH, LIGHT, MISS_DEPTH, MISS_LIGHT, MissNote, RADIANCE, Role, Views};
+        use crate::ambient::{AIR, DEPTH, EXPOSURE, LIGHT, LUX, MISS_DEPTH, MISS_LIGHT, MissNote, RADIANCE, Role, Views};
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
@@ -5312,6 +5358,8 @@ impl State {
                     size: [of.Width as u32, of.Height],
                     slices: 1,
                     depth_size: [of.Width as u32, of.Height],
+                    exposure: None,
+                    lux: None,
                 })
         };
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
@@ -5402,12 +5450,66 @@ impl State {
             };
             crate::list::ensure_state(list, resource as This, state);
         }
+        // For the floor: the title's exposure (a small float texture) and the
+        // host address of its lux factor (16 bytes in the copy the program's
+        // view of them reads), where the radiance program reads them.
+        let (exposure, lux) = if role == Role::Radiance && crate::ambient::exposure_wanted() {
+            let float_view = |(slot, offset): (u8, u32), own: &D3D12_RESOURCE_DESC| {
+                let Some(Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
+                    return false;
+                };
+                let view = crate::descriptor::view(table + u64::from(offset) * 4)
+                    .map(|v| crate::descriptor::host::placed_texture(&v).unwrap_or(v));
+                let format = match view {
+                    Some(View::Shader(_, Some(d))) => crate::resource::pc_format(d[0]),
+                    Some(View::Shader(_, None)) => own.Format.0 as u32,
+                    _ => return false,
+                };
+                // R32G32B32A32, R16G16B16A16, R32G32, R11G11B10, R16G16, R32, R16 floats.
+                matches!(format, 2 | 10 | 16 | 26 | 34 | 41 | 54)
+            };
+            let exposure = entry(ResourceType::Srv, EXPOSURE)
+                .filter(|(d, _)| {
+                    d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                        && d.Width <= 4
+                        && d.Height <= 4
+                        && float_view(EXPOSURE, d)
+                })
+                .map(|(_, handle)| handle);
+            let lux = t
+                .used
+                .iter()
+                .any(|u| u.kind == ResourceType::Srv && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == LUX)
+                .then(|| match self.roots_ref(true).get(usize::from(LUX.0)) {
+                    Some(Root::Table(table)) => crate::descriptor::view(table + u64::from(LUX.1) * 4),
+                    _ => None,
+                })
+                .flatten()
+                .and_then(|view| crate::descriptor::host::buffer_copy(&view))
+                .filter(|(_, _, len)| *len >= 4)
+                .map(|(shadow, address, _)| {
+                    list.keep(&shadow.buffer);
+                    shadow.gpu(address)
+                })
+                .filter(|gpu| gpu % 4 == 0);
+            if exposure.is_none() {
+                once!("indirect light's floor: no float texture of at most 4x4 at the radiance program's exposure place");
+            }
+            if exposure.is_some() && lux.is_none() {
+                once!("indirect light's floor: no lux factor at the radiance program's place; taken as 1");
+            }
+            (exposure, lux)
+        } else {
+            (None, None)
+        };
         let ran = crate::ambient::after(list, role, &Views {
             image,
             depth,
             size: [of.Width as u32, of.Height],
             slices: u32::from(of.DepthOrArraySize),
             depth_size: [seen.Width as u32, seen.Height],
+            exposure,
+            lux,
         });
         if ran && role == Role::Miss {
             crate::ambient::note_miss(MissNote::Ran(layer));
@@ -5786,7 +5888,56 @@ impl State {
         }
     }
 
+    /// The GPU address of a snapshot of the constant buffer the table entry
+    /// `p` names, taken when the list is submitted (as a table's constant
+    /// buffer is, [`State::tables`]): for its root SRV.
+    fn promoted_constants(&mut self, list: &HostList, p: &victory_shader::emit::PromotedCbv, compute: bool) -> Option<u64> {
+        let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(p.table_slot)) else {
+            return None;
+        };
+        let Some(View::Constant(address, size)) = crate::descriptor::view(table + u64::from(p.table_offset_dwords) * 4) else {
+            return None;
+        };
+        let (address, size) = (address as usize, size as usize);
+        // At least what the shader reads; zeros past the buffer's own bytes
+        // (the console's bounds), as a root SRV has none.
+        let need = size.max(p.max_end as usize);
+        if let Some(&gpu) = self.promoted_snapshots.get(&(address, size, need)) {
+            return Some(gpu);
+        }
+        let gpu = self.promoted_snapshot(list, address, size, need)?;
+        self.promoted_snapshots.insert((address, size, need), gpu);
+        Some(gpu)
+    }
+
+    /// [`State::promoted_constants`]' snapshot of `size` bytes at `address`,
+    /// `need` bytes long (zeros past `size`).
+    fn promoted_snapshot(&self, list: &HostList, address: usize, size: usize, need: usize) -> Option<u64> {
+        if size >= need
+            && let Some((buffer, gpu)) = list.place_constant(address, size)
+        {
+            list.keep(&buffer);
+            return Some(gpu);
+        }
+        let (buffer, gpu, to, at) = list.scratch_card(need as u64)?;
+        // SAFETY: `need` bytes of this list's scratch, written by no one else.
+        unsafe { std::ptr::write_bytes(to.add(size), 0, need - size) };
+        // A fill the card can do at its place in the chunk
+        // (`VICTORY_CARD_STEPS`), so constants shaders of a flight write no
+        // longer hold the submitting thread until the flight lands: 41 -> 3
+        // ms of waits, frame -20 ms (A/B 29.11). `VICTORY_CBV_CARD=0`: on the
+        // CPU. (Not `defer_fill_buffer`: it fills from the buffer's start,
+        // over others' bytes; the device hung, 29.11.)
+        match at {
+            Some(at) if crate::toggled!("VICTORY_CBV_CARD") => list.defer_fill_at(&buffer, at, to, address as *const u8, size),
+            _ => list.defer_fill(to, address as *const u8, size),
+        }
+        Some(gpu)
+    }
+
     fn table_entry(&self, list: &HostList, u: &UsedResource, compute: bool) {
+        #[cfg(feature = "diagnostics")]
+        table_stats(2, 1, 0);
         let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
             return;
         };
@@ -5990,6 +6141,8 @@ impl State {
                 self.shared.push((heap_key.0, host.id(), first));
                 self.fresh_tables.insert(key, FreshTable { first, epoch: 0, ready: Vec::new() });
             }
+            #[cfg(feature = "diagnostics")]
+            table_stats(if self.fresh_tables.contains_key(&key) { 0 } else { 1 }, 1, u64::from(n));
             #[cfg(feature = "diagnostics")]
             crate::copystat::stage("tables.key", &mut mark);
             if let Some(known) = self.fresh_tables.get_mut(&key) {
@@ -7672,6 +7825,29 @@ impl RecordHash {
     }
 }
 
+/// Diagnostics: per second, fresh tables found made (0) or made anew (1)
+/// with their slots, direct table entries (2), and [`make_listed`]'s
+/// outcomes (5 same recording, 6 an earlier one's view kept, 7 made).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn table_stats(what: usize, count: u64, slots: u64) {
+    use std::sync::atomic::AtomicU64;
+    static STATS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    static LOGGED: AtomicU64 = AtomicU64::new(0);
+    STATS[what].fetch_add(count, Ordering::Relaxed);
+    if what < 2 {
+        STATS[3 + what].fetch_add(slots, Ordering::Relaxed);
+    }
+    let now = crate::host::now_ms();
+    let last = LOGGED.load(Ordering::Relaxed);
+    if now >= last + 1000 && LOGGED.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() && last != 0 {
+        let s = STATS.each_ref().map(|a| a.swap(0, Ordering::Relaxed));
+        tracing::info!(
+            "descriptor tables per second: fresh found {} ({} slots), fresh made {} ({} slots), direct entries {}; listed views: same recording {}, kept from an earlier one {}, made {}; promoted constant buffers bound {}, without a constant buffer {} (VICTORY_CBV_ROOT)",
+            s[0], s[3], s[1], s[4], s[2], s[5], s[6], s[7], s[8], s[9]
+        );
+    }
+}
+
 fn readable(list: &HostList, kind: ResourceType, view: &View) {
     #[cfg(feature = "diagnostics")]
     let mut mark = crate::copystat::stage_mark();
@@ -7680,7 +7856,17 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
     let view = placed.as_ref().unwrap_or(view);
     // Buffer views read title memory: their range is copied at submission;
     // what shaders write through unordered access goes back to it after.
-    if let Some((shadow, address, len)) = crate::descriptor::host::buffer_copy(view) {
+    // `VICTORY_LAZY_READS=1`: once per view and list until a title copy (the
+    // lookup of its copy was most of this function).
+    let how = match kind {
+        ResourceType::Uav if STORES.get() || !write_skip() => 2,
+        ResourceType::Uav => 1,
+        _ => 0,
+    };
+    let lazy = crate::asked_for!("VICTORY_LAZY_READS")
+        && crate::descriptor::host::buffer_range(view).is_some_and(|(_, len)| len > 0)
+        && !list.first_read(view, how);
+    if !lazy && let Some((shadow, address, len)) = crate::descriptor::host::buffer_copy(view) {
         shadow.refresh(list, address, len);
         if kind == ResourceType::Uav {
             // A shader that cannot store to buffers (or whose stores name other

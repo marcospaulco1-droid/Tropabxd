@@ -3,6 +3,8 @@
 //! second (the interface) over the first (the scene). The game presents two
 //! planes on Series S; a title with a dynamic resolution presents part of
 //! its texture (`D3D12XBOX_PRESENT_PLANE_PARAMETERS::pSrcViewRects`).
+//! With HDR the game presents its HDR10 scene as the second plane and its
+//! SDR interface as the first, and every frame comes out as HDR10.
 
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -57,15 +59,25 @@ impl Placement {
 const CONSTANTS: u32 = 18;
 
 const SOURCE: &str = r#"
+#ifdef HDR
+#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=5, b0, visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#else
 #define RS "RootConstants(num32BitConstants=18, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#endif
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
+#ifdef HDR
+// HDR: the planes' DXGI colour spaces, the nits of SDR white, and whether
+// `over` is an interface plane (else it is the scene again).
+cbuffer Settings : register(b0) { float shadow_lift; uint scene_space; uint over_space; float paper_white; uint has_over; };
+#else
 cbuffer Planes : register(b0) {
     float4 scene_source; float4 scene_place;
     float4 over_source; float4 over_place;
     uint has_over; float shadow_lift;
 };
+#endif
 struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
 [RootSignature(RS)]
 V vs(uint id : SV_VertexID) {
@@ -94,6 +106,46 @@ float clean1(float x) {
 float3 clean(float3 x) {
     return float3(clean1(x.r), clean1(x.g), clean1(x.b));
 }
+#if HDR
+static const float M1 = 0.1593017578125, M2 = 78.84375, C1 = 0.8359375, C2 = 18.8515625, C3 = 18.6875;
+static const float3x3 BT709_TO_BT2020 = {
+    0.6274040, 0.3292820, 0.0433136,
+    0.0690970, 0.9195400, 0.0113612,
+    0.0163916, 0.0880132, 0.8955950
+};
+float3 finite(float3 x) {
+    return (asuint(x) & 0x7FFFFFFFu) >= 0x7F800000u ? 0 : x;
+}
+// BT.2020 light in nits from a plane's colour in its DXGI colour space.
+float3 nits(float3 c, uint space) {
+    if (space == 12 || space == 14) {
+        float3 p = pow(saturate(c), 1.0 / M2);
+        return 10000.0 * pow(max(p - C1, 0) / (C2 - C3 * p), 1.0 / M1);
+    }
+    if (space == 1) return mul(BT709_TO_BT2020, clamp(c, 0, 125)) * 80.0;
+    float3 l = pow(saturate(c), 2.2) * paper_white;
+    return space == 3 || space == 17 ? l : mul(BT709_TO_BT2020, l);
+}
+bool pq(uint space) {
+    return space == 12 || space == 14;
+}
+float4 ps(V v) : SV_Target {
+    float4 s = scene.SampleLevel(smooth_, v.uv, 0);
+    // The title presents its HDR scene as the second plane and the SDR
+    // interface as the first: the HDR plane is the bottom one.
+    bool flip = has_over != 0 && pq(over_space) && !pq(scene_space);
+    float4 o = has_over != 0 ? over.SampleLevel(smooth_, v.uv, 0) : 0;
+    float4 bottom = flip ? o : s, top = flip ? s : o;
+    float3 light = nits(finite(bottom.rgb), flip ? over_space : scene_space);
+    if (has_over != 0) {
+        float a = clean1(top.a);
+        float3 ui = a > 0 ? nits(finite(top.rgb) / a, flip ? scene_space : over_space) : 0;
+        light = ui * a + light * (1 - a);
+    }
+    float3 y = pow(saturate(light / 10000.0), M1);
+    return float4(pow((C1 + C2 * y) / (1 + C3 * y), M2), 1);
+}
+#else
 float4 ps(V v) : SV_Target {
     float4 s = plane(scene, scene_source, scene_place, v.uv);
     // Preserve bright and saturated highlights. The overlay is blended only
@@ -109,6 +161,7 @@ float4 ps(V v) : SV_Target {
 float4 ps_single(V v) : SV_Target {
     return float4(scene.SampleLevel(smooth_, v.uv, 0).rgb, 1);
 }
+#endif
 "#;
 
 /// Whether the composer's clamp keeps a NaN from coming out black
@@ -124,14 +177,23 @@ pub(crate) struct Composer {
     views: Vec<ID3D12DescriptorHeap>,
     step: u32,
     format: DXGI_FORMAT,
+    shadow_lift: f32,
+    /// HDR: the nits of SDR white; the shader writes HDR10.
+    paper_white: Option<f32>,
+    /// HDR: the planes' formats and colour spaces last logged.
+    seen: [u32; 4],
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Composer {}
 // SAFETY: as above.
 unsafe impl Sync for Composer {}
 
-fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
-    let source = format!("#define CLEAN {}\n{SOURCE}", u8::from(clean()));
+fn compile(entry: PCSTR, target: PCSTR, hdr: bool) -> windows::core::Result<ID3DBlob> {
+    let source = format!(
+        "#define CLEAN {}\n#define HDR {}\n{SOURCE}",
+        u8::from(clean()),
+        u8::from(hdr)
+    );
     // The system's compiler, then DXC (`crate::hlsl::compile_for`).
     // SAFETY: both are NUL-terminated literals of our own.
     let (entry, target) = unsafe { (entry.to_string().unwrap_or_default(), target.to_string().unwrap_or_default()) };
@@ -140,14 +202,19 @@ fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
 
 impl Composer {
     pub(crate) fn new(host: &Host, format: DXGI_FORMAT) -> windows::core::Result<Self> {
-        Self::for_device(&host.device, format)
+        Self::for_device(
+            &host.device,
+            format,
+            shadow_lift(),
+            crate::hdr::on().then(crate::hdr::paper_white),
+        )
     }
 
     /// Draws the first plane alone into a swap chain of `format`: for a
     /// plane no swap chain can be copied from (the packed float formats).
     /// [`Composer::record`] is given that plane twice; the second is unread.
     pub(crate) fn single(host: &Host, format: DXGI_FORMAT) -> windows::core::Result<Self> {
-        Self::with_entry(&host.device, format, s!("ps_single"))
+        Self::with_entry(&host.device, format, s!("ps_single"), shadow_lift(), None)
     }
 
     /// The back buffer format its pipeline draws into.
@@ -158,18 +225,22 @@ impl Composer {
     fn for_device(
         device: &ID3D12Device,
         format: DXGI_FORMAT,
+        shadow_lift: f32,
+        paper_white: Option<f32>,
     ) -> windows::core::Result<Self> {
-        Self::with_entry(device, format, s!("ps"))
+        Self::with_entry(device, format, s!("ps"), shadow_lift, paper_white)
     }
 
     fn with_entry(
         device: &ID3D12Device,
         format: DXGI_FORMAT,
         entry: PCSTR,
+        shadow_lift: f32,
+        paper_white: Option<f32>,
     ) -> windows::core::Result<Self> {
         let (vs, ps) = (
-            compile(s!("vs"), s!("vs_5_1"))?,
-            compile(entry, s!("ps_5_1"))?,
+            compile(s!("vs"), s!("vs_5_1"), false)?,
+            compile(entry, s!("ps_5_1"), paper_white.is_some())?,
         );
         // SAFETY: the blobs' own bytes, alive through the calls.
         unsafe {
@@ -211,6 +282,9 @@ impl Composer {
                 step: device
                     .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
                 format,
+                shadow_lift,
+                paper_white,
+                seen: [u32::MAX; 4],
             })
         }
     }
@@ -252,6 +326,46 @@ impl Composer {
             };
             self.views.push(heap);
         }
+        let spaces = crate::hdr::PLANE_SPACES
+            .each_ref()
+            .map(|s| s.load(std::sync::atomic::Ordering::Relaxed));
+        // HDR: the shader's constants are the planes' colour spaces, the nits
+        // of SDR white and whether there is a second plane; SDR: the planes'
+        // places and the shadow lift ([`CONSTANTS`]).
+        let hdr_constants = self.paper_white.is_some().then(|| {
+            [
+                self.shadow_lift.to_bits(),
+                spaces[0],
+                spaces[1],
+                self.paper_white.unwrap_or(0.0).to_bits(),
+                u32::from(overlay.is_some()),
+            ]
+        });
+        if self.paper_white.is_some() {
+            let seen = [
+                base.1.0 as u32,
+                spaces[0],
+                overlay.map_or(0, |o| o.1.0 as u32),
+                spaces[1],
+            ];
+            if seen != self.seen {
+                self.seen = seen;
+                // SAFETY: live textures.
+                let size = |r: &ID3D12Resource| unsafe {
+                    let d = r.GetDesc();
+                    [d.Width as u32, d.Height]
+                };
+                tracing::info!(
+                    first_format = seen[0],
+                    first_space = seen[1],
+                    first_size = ?size(base.0),
+                    second_format = seen[2],
+                    second_space = seen[3],
+                    second_size = ?overlay.map(|o| size(o.0)),
+                    "HDR: the planes' formats, DXGI colour spaces and sizes (second format 0: one plane)"
+                );
+            }
+        }
         let views = &self.views[slot];
         // SAFETY: an open list; the views are made in slots no frame in flight
         // reads; live textures.
@@ -260,7 +374,7 @@ impl Composer {
                 views.GetCPUDescriptorHandleForHeapStart(),
                 views.GetGPUDescriptorHandleForHeapStart(),
             );
-            for (i, plane) in planes.iter().enumerate() {
+            for (i, plane) in [Some(base), overlay].iter().enumerate() {
                 let at = D3D12_CPU_DESCRIPTOR_HANDLE {
                     ptr: cpu.ptr + (i * self.step as usize),
                 };
@@ -285,8 +399,18 @@ impl Composer {
             list.SetDescriptorHeaps(&[Some(views.clone())]);
             list.SetGraphicsRootSignature(&self.root);
             list.SetPipelineState(&self.pso);
-            list.SetGraphicsRoot32BitConstants(0, CONSTANTS, constants.as_ptr().cast(), 0);
-            list.SetGraphicsRootDescriptorTable(1, gpu);
+            if let Some(constants) = hdr_constants.as_ref() {
+                list.SetGraphicsRootDescriptorTable(0, gpu);
+                list.SetGraphicsRoot32BitConstants(
+                    1,
+                    constants.len() as u32,
+                    constants.as_ptr().cast(),
+                    0,
+                );
+            } else {
+                list.SetGraphicsRoot32BitConstants(0, CONSTANTS, constants.as_ptr().cast(), 0);
+                list.SetGraphicsRootDescriptorTable(1, gpu);
+            }
             list.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             );
@@ -359,7 +483,7 @@ mod tests {
         for lift in [0.0f32, 0.03, 0.12, 0.3] {
             let mut gpu = WarpHarness::new().expect("a D3D12 WARP adapter");
             let format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            let composer = Composer::for_device(&gpu.device, format).unwrap();
+            let composer = Composer::for_device(&gpu.device, format, lift, None).unwrap();
             let (readback, mapped, _) = gpu.shared_buffer(256);
             // SAFETY: every resource and descriptor remains alive until the
             // harness fence completes; all transitions and view formats agree.
