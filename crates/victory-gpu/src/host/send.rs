@@ -1040,6 +1040,7 @@ impl Own {
         host: &Host,
         list: &ID3D12GraphicsCommandList,
         dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyRanges)],
+        befores: &[Option<u64>],
         looked: impl Fn(&Shadow) -> bool,
         from: Option<&ID3D12Resource>,
     ) {
@@ -1049,10 +1050,9 @@ impl Own {
         let dest = D3D12_RESOURCE_STATE_COPY_DEST;
         let mut scratch = RecordScratchGuard::take();
         let (first, last) = (&mut scratch.0.first, &mut scratch.0.last);
-        for ((shadow, _), copy) in dirty.iter().zip(&self.plan.copies) {
+        for (((shadow, _), copy), before) in dirty.iter().zip(&self.plan.copies).zip(befores) {
             let copy_runs = self.plan.copy_runs(copy);
-            for &(a, from, n) in copy_runs {
-                // SAFETY: the caller's; live buffers, ranges inside them.
+            for &(a, from, n) in copy_runs {                // SAFETY: the caller's; live buffers, ranges inside them.
                 unsafe { list.CopyBufferRegion(&shadow.buffer, a as u64, source, from, n as u64) };
             }
             let mut state = (looked(shadow) || !copy_runs.is_empty()).then_some(dest);
@@ -1062,15 +1062,12 @@ impl Own {
                 }
                 state = Some(write);
             }
-            let hashed = shadow.card_has_before();
             if let Some(was) = state
-                && hashed
+                && before.is_some()
                 && (!copy_runs.is_empty() || copy.pairs.1 > 0)
             {
                 last.push(transition(&shadow.buffer, was, read));
-            } else if let Some(was) = state
-                && !hashed
-            {
+            } else if let Some(was) = state            {
                 // (0x80070057 fix, debug layer of 20261130-090348: 4,740
                 // warnings - a copy left the buffer in COPY_DEST and the draws
                 // of the same call read it by root SRV, invalid mid-batch,
