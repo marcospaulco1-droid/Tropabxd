@@ -1645,6 +1645,20 @@ fn say_separation_switches() {
     }
 }
 
+/// `VICTORY_D3D12_DROP`: the debug layer's message IDs not kept (none set:
+/// all are).
+#[cfg(feature = "diagnostics")]
+fn dropped_ids() -> Option<Vec<windows::Win32::Graphics::Direct3D12::D3D12_MESSAGE_ID>> {
+    use windows::Win32::Graphics::Direct3D12::D3D12_MESSAGE_ID;
+    let text = std::env::var("VICTORY_D3D12_DROP").ok()?;
+    let ids: Vec<D3D12_MESSAGE_ID> = text
+        .split(|c: char| c == ',' || c == ';')
+        .filter_map(|t| t.trim().parse::<i32>().ok())
+        .map(D3D12_MESSAGE_ID)
+        .collect();
+    (!ids.is_empty()).then_some(ids)
+}
+
 fn create() -> anyhow::Result<Host> {
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
@@ -1804,7 +1818,32 @@ fn create() -> anyhow::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        // Streamline is given the device (DLSS, `VICTORY_DLSS`); for frame
+        // (`VICTORY_D3D12_DROP=<id,id,...>`: the debug layer's messages of
+        // these IDs are not kept. For a hunt: the classes already counted are
+        // tens of thousands a run and the queue keeps the last thousand, so
+        // at a failure they are all it holds; with them gone it holds the
+        // rest, and the failure prints them. More kept than the thousand.)
+        #[cfg(feature = "diagnostics")]
+        if let (Some(queue), true) = (&messages, debug) {
+            use windows::Win32::Graphics::Direct3D12::{D3D12_INFO_QUEUE_FILTER, D3D12_INFO_QUEUE_FILTER_DESC};
+            // SAFETY: a plain call on a live queue.
+            unsafe { queue.SetMessageCountLimit(16 * 1024) }.ok();
+            if let Some(mut ids) = dropped_ids() {
+                let filter = D3D12_INFO_QUEUE_FILTER {
+                    DenyList: D3D12_INFO_QUEUE_FILTER_DESC {
+                        NumIDs: ids.len() as u32,
+                        pIDList: ids.as_mut_ptr(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                // SAFETY: arrays of ours that outlive the call.
+                unsafe { queue.PushStorageFilter(&filter) }
+                    .inspect_err(|e| tracing::warn!(error = %e, "VICTORY_D3D12_DROP: the storage filter was refused"))
+                    .inspect(|_| tracing::info!(?ids, "the debug layer's messages of these IDs are not kept (VICTORY_D3D12_DROP)"))
+                    .ok();
+            }
+        }        // Streamline is given the device (DLSS, `VICTORY_DLSS`); for frame
         // generation (`VICTORY_FRAMEGEN`) the direct queue is made through
         // its device proxy.
         let queue: ID3D12CommandQueue = match crate::streamline::device_made(&device) {
