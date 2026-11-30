@@ -1519,3 +1519,15 @@ FALTA: aquecimento total da C3 (85 mil, ~35 min) e as runs.
   CARGO_TARGET_DIR e criou uma pasta fantasma no repositorio - a guarda de assets barrou o commit (bom!); conferir
   `git status` antes de commitar merge grande. (2) apps/ (o bin) nao estava na lista de crates do check - sempre
   `cargo check --workspace`.
+
+## C8 - TRIANGULACAO DO DEADLOCK 20261129 23:10 (runs 225443, 225825 e 230037 aprox)
+- Tres testes de 90-120 s, todos travados no quadro 3-4 SEM erro no log, sempre apos a mesma sequencia (waits de
+  mapeamento ~4.000, burst de buffers-ahead):
+  (1) VICTORY_LOG=debug: sintaxe nao pegou (0 linhas DEBUG; conferir como o exe le o nivel) - travou igual;
+  (2) VICTORY_SUBMIT_FAST=0 (desliga bury-aside, land-aside, settle lock-free, cap de 512 listas): TRAVOU;
+  (3) VICTORY_BUFFERS_AHEAD=0: TRAVOU.
+- Nao e' o lote do submit-fast nem o ahead. Suspeitos restantes: guards em faixas (watch.rs, o agente reescreveu
+  unguarded com for_each_stripe+lock_one), o Writer de read-backs (texback), o rangelock de leitura, o teleport
+  (victory_loader), o mod ab compilando em release, as mudancas de apu/xma.
+- AMANHA: build de diagnostico (o do fork agora compila, 41adb5516) com -Mode diag + VICTORY_D3D12_DEBUG e pegar a
+  pilha do travamento (ou attach de depurador ao processo preso); consertar; revalidar; so entao CBV_ROOT.

@@ -1,6 +1,6 @@
 ﻿# STATE: estado atual do port (gerado)
 
-Gerado por `state.ps1` em 29/11/2026 22:54:27. **Nao editar a mao**: rode `state.ps1`.
+Gerado por `state.ps1` em 29/11/2026 23:02:52. **Nao editar a mao**: rode `state.ps1`.
 Decisoes e proximos passos: `docs\HIPOTESES.md`. O que falta trazer dos repositorios: `docs\UPSTREAM.md`.
 
 ## Arvores (`pipeline.ps1 -Tree <nome>`)
@@ -393,9 +393,6 @@ DXIL         14415 emitted of 14457 vertex, geometry and pixel programs; validat
 
 | run | arvore | modo | commit | veredito | seg no mundo | fps | draws feitos | descartados | copias ms | nao traduzem | hipotese |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 20261129-185652 | nvidiafork4 | play | 49723900b | **PROCESSO_SAIU** | 104 | 14.6 | 1490 | 0 | 10 | 0 | CANDIDATA C5 (nvidiafork4 = C3 + PRs de CPU #3068 VICTORY_ROOT_BIND_CACHE=1 e #3066; 49723900b) em jogo; ABERTURA AQUECI... |
-| 20261129-190151 | nvidiafork4 | play | 49723900b | **TEMPO_ESGOTADO_VIVO** | 134 | 16.8 | 1507 | 0 | 16 | 0 | H14a: C5 (nvidiafork4) QUEBROU no quadro 2362 (run 185652: host command list did not close 0x80070057). Isolar o culpado... |
-| 20261129-191643 | nvidiafork3 | play | 5c7f15250 | **TEMPO_ESGOTADO_VIVO** | 258 | 5.9 | 3378.5 | 0 | 16 | 0 | H14b: C3 (nvidiafork3) com VICTORY_ALIAS_TARGETS=0. EVIDENCIA: na gravacao da C3 (183249) o fundo atras da Lucia no escr... |
 | 20261129-192418 | nvidiafork3 | play | 5c7f15250 | **TEMPO_ESGOTADO_VIVO** | 264 | 14.6 | 2624 | 0 | 14 | 0 | H14c: C3 (nvidiafork3) com VICTORY_ALIAS_TARGETS=0 e VICTORY_LAZY_TWINS=0 (os padroes do hotfix). EVIDENCIA: issue #1976... |
 | 20261129-193953 | nvidiafork3 | play | 5c7f15250 | **TEMPO_ESGOTADO_VIVO** | 264 | 14.3 | 3075 | 0 | 15 | 0 | H14d: C3 (nvidiafork3) + PACOTE DE CPU das issues #2842 e #3271 do fork (FILL_TITLE; GPU_DETILE; HEAP_HOOKS; SETTLE_UNLO... |
 | 20261129-195604 | nvidiafork5 | play | 282f5f93c | **TEMPO_ESGOTADO_VIVO** | 260 | 16.0 | 3826 | 0 | 15 | 0 | CANDIDATA C6 (nvidiafork5 = C5 + main novo do fork (05d1c5641 dobramento do foliage; f72cec771) + #3064 cinco correcoes ... |
@@ -407,18 +404,21 @@ DXIL         14415 emitted of 14457 vertex, geometry and pixel programs; validat
 | 20261129-211522 | nvidiafork5 | play | 282f5f93c | **PROCESSO_SAIU** | 94 | 22.5 | 1596 | 0 | 12 | 0 | H16d: A/B LIMPO DO PISO DE LUZ. A C6 195604 rodou SEM piso (16;4 fps; barco GPU 7;9 ms com 4.108 draws) e TODAS as runs ... |
 | 20261129-211929 | nvidiafork5 | play | 282f5f93c | **PROCESSO_SAIU** | 118 | 17.4 | 1668 | 0 | 11 | 0 | H16d (2a; com spill): A/B do piso de luz com a protecao contra o bug da linha da VRAM. A 1a tentativa (211522) QUEBROU a... |
 | 20261129-224754 | nvidiafork6 | play | b8f4a3cf2 | **TEMPO_ESGOTADO_VIVO** | 0 | 0.0 | 0 | 0 | 0 | 0 | C8 (nvidiafork6 = C6 + PR #3102 por merge manual de 144 blocos; SEM CBV_ROOT ainda - chave nova do tradutor; biblioteca ... |
+| 20261129-225443 | nvidiafork6 | play | b8f4a3cf2 | **TEMPO_ESGOTADO_VIVO** | 0 | 0.0 | 0 | 0 | 0 | 0 | C8 debug do deadlock: a run 224754 travou no quadro 3 sem erro; logo apos "buffers of 64 KiB made ahead ... in store 3.6... |
+| 20261129-225659 | nvidiafork6 | play | b8f4a3cf2 | **TEMPO_ESGOTADO_VIVO** | 0 | 0.0 | 0 | 0 | 0 | 0 | C8 debug do deadlock (2): a 224754 e a 225443 travaram no quadro 3 logo apos o burst de buffers-ahead. VICTORY_SUBMIT_FA... |
+| 20261129-225933 | nvidiafork6 | play | b8f4a3cf2 | **TEMPO_ESGOTADO_VIVO** | 0 | 0.0 | 0 | 0 | 0 | 0 | C8 debug do deadlock (3): travamento logo apos o burst de buffers-ahead; VICTORY_BUFFERS_AHEAD=0 desliga o ahead de buff... |
 
-- Total de runs: 272 | sobreviveram ate o limite de tempo: 157 | maior tempo no mundo: 19814 s (run 20261126-232626, arvore coolfox, PROCESSO_SAIU)
+- Total de runs: 275 | sobreviveram ate o limite de tempo: 160 | maior tempo no mundo: 19814 s (run 20261126-232626, arvore coolfox, PROCESSO_SAIU)
 
-## Ultima run: 20261129-224754
+## Ultima run: 20261129-225933
 
 ```
-run:            20261129-224754  arvore=nvidiafork6  modo=play  exe=a92712837e13  commit=b8f4a3cf2  tdr=10s  afinidade=10 de 12 threads
-hipotese:       C8 (nvidiafork6 = C6 + PR #3102 por merge manual de 144 blocos; SEM CBV_ROOT ainda - chave nova do tradutor, biblioteca aquecida com 3.088 pipelines). RUN DE VALIDACAO do merge: o PR muda muita coisa (guards em stripes, Writer de read-backs, PAGE_STAMPS off, rangelock). CRITERIO: run estavel, imagem igual a C6 (piscadas, praia, brilhos), fps na faixa da C6 (16,4); depois disso vem a run com CBV_ROOT=1 (a medida do ganho). RT, faixa 1,0-2,0, piso 0,25, ar 1x, spill. Gravacao. MEDICAO: nao fechar nem cobrir a janela
-switches:       
+run:            20261129-225933  arvore=nvidiafork6  modo=play  exe=a92712837e13  commit=b8f4a3cf2  tdr=10s  afinidade=10 de 12 threads
+hipotese:       C8 debug do deadlock (3): travamento logo apos o burst de buffers-ahead; VICTORY_BUFFERS_AHEAD=0 desliga o ahead de buffers. CRITERIO: entra no mundo = o bug esta no ahead mesclado; continua travado = esta antes/depois dele. 120 s, sem FPS. RT.
+switches:       VICTORY_BUFFERS_AHEAD=0
 pre-compilacao: all hashes asked, 25985 found: 0 translated now, 25790 in the cache already, 195 do not translate; 2.3 s on 10 threads
 perfil console: auto
-janela:         limite de 300s
+janela:         limite de 120s
 veredito:       TEMPO_ESGOTADO_VIVO
 mundo:          entrou=False  frame_entrada=  ultimo_frame_observado=3  segundos_no_mundo=0
 present 1440p:  False
@@ -426,31 +426,31 @@ falhas no log:  0 ocorrencias de 'shader does not translate' durante o jogo (cob
 skips usados:   
 gpu presa:      0s  pipelines=[]
 processo:       encerrado e conferido
-capturas:       0 em D:\VIctoryWorkspace\runs\20261129-224754\capture
+capturas:       0 em D:\VIctoryWorkspace\runs\20261129-225933\capture
 shaders em cena: 4/6 shaders ligados identificados pelo nome em shaders.rpf (scene-shaders.csv)
 fps no mundo:   mediana=0.0  amostras=0  min=0  max=0
 cache em jogo:  sem contador no log
 ```
 
 ```
-ANALISE da run 20261129-224754
+ANALISE da run 20261129-225933
 
 A run nao chegou ao mundo (nenhuma linha de fps com 300+ draws/frame).
    entrada: dispositivos [4=true] (0-3 = controle real, 4 = pad substituto do teclado, 5 = teclado)
 3) EVENTOS
-   01:47:59Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=39 started_early=40 boosted=0
-   01:48:02Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=3086 started_early=4326 boosted=0
+   01:59:38Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=39 started_early=40 boosted=0
+   01:59:41Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=3086 started_early=4326 boosted=0
    PSOs recusados pelo host na run: 0 distintos | com descartes reportados no mundo: 0 (0 amostras)
    shaders distintos com primeiro bind no log: 6 (quadros em shader-evidence.json)
 
-4) SISTEMA durante a run (143 amostras de 2 s) - o que faz o PC inteiro engasgar
-   cpu_total      mediana      38,0   min      17,0   max      83,0
-   cpu_victory    mediana       8,8   min       0,0   max      45,2
-   ram_livre_gb   mediana      35,2   min      34,7   max      35,4
-   victory_gb     mediana       5,1   min       0,1   max       5,5
-   gpu_util       mediana       9,0   min       3,0   max      52,0
-   vram_mib       mediana   3.293,0   min   2.193,0   max   3.313,0
-   faltas_pag_s   mediana 221.972,0   min  18.985,0   max 385.429,0
+4) SISTEMA durante a run (60 amostras de 2 s) - o que faz o PC inteiro engasgar
+   cpu_total      mediana      22,5   min      12,0   max     100,0
+   cpu_victory    mediana       8,7   min       0,0   max      67,2
+   ram_livre_gb   mediana      35,8   min      35,6   max      40,4
+   victory_gb     mediana       4,5   min       0,1   max       4,6
+   gpu_util       mediana       4,0   min       3,0   max      59,0
+   vram_mib       mediana   3.061,0   min   1.730,0   max   3.079,0
+   faltas_pag_s   mediana  13.503,5   min   5.641,0   max 448.162,0
 
 ```
 
