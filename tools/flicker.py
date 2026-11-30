@@ -41,8 +41,9 @@ def cells_of(a, cells):
     return a[: ch * cells[1], : cw * cells[0]].reshape(cells[1], ch, cells[0], cw).mean(axis=(1, 3))
 
 
+PASTA = None  # --pasta: uma pasta de quadros (ex.: runs\<run>\screenrec, da tools\screenrec.py) no lugar do <run>\capture
 def frames_of(run):
-    cap = os.path.join(RUNS, "runs", run, "capture")
+    cap = PASTA or os.path.join(RUNS, "runs", run, "capture")
     files = (f for f in os.listdir(cap) if re.fullmatch(r"frame-\d+\.png", f))
     return cap, sorted(files, key=lambda f: int(re.findall(r"\d+", f)[0]))
 
@@ -50,9 +51,13 @@ def frames_of(run):
 def main(argv):
     cells, limite, queda, mesma = (8, 4), 0.25, 0.20, 0.5
     runs = []
+    global PASTA
     i = 0
     while i < len(argv):
-        if argv[i] == "--cells":
+        if argv[i] == "--pasta":
+            PASTA = argv[i + 1]
+            i += 2
+        elif argv[i] == "--cells":
             cells = tuple(int(x) for x in argv[i + 1].split("x"))
             i += 2
         elif argv[i] == "--limite":
