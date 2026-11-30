@@ -974,16 +974,107 @@ extern "system" fn copy_texture_region_x(
     copy_texture_region(this, dst, x, y, z, src, source_box);
 }
 
+/// The calls of a stream kept on the translating thread, with their
+/// arguments (`VICTORY_LIST_TAIL=<n>`: the last `n`; 0 or unset: none). For a
+/// list the driver's `Close` refuses: the command is in the stream, and the
+/// debug layer, which would name it at its call, runs too slow for the
+/// refusal to come (H36: 133 s in release, none in four runs with it).
+fn tail() -> usize {
+    static ON: OnceLock<usize> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_LIST_TAIL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0).min(4096))
+}
+
+/// One kept call: the call (`u64::MAX`: a stream begins here on this thread),
+/// its words, and up to 12 of its arguments.
+type TailCall = [u64; 14];
+
+thread_local! {
+    static TAIL: std::cell::RefCell<(Vec<TailCall>, usize)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+fn note_tail(op: u64, w: &[u64]) {
+    TAIL.with_borrow_mut(|ring| {
+        if ring.0.is_empty() {
+            ring.0.resize(tail(), [0; 14]);
+        }
+        let at = ring.1 % ring.0.len();
+        ring.1 += 1;
+        let call = &mut ring.0[at];
+        call[0] = op;
+        call[1] = w.len() as u64;
+        for (to, &from) in call[2..].iter_mut().zip(w) {
+            *to = from;
+        }
+    });
+}
+
+/// The call of op `op` (the order of `plain!`, then [`after`]).
+fn op_name(op: u64) -> &'static str {
+    const PLAIN: [&str; 29] = [
+        "IASetPrimitiveTopology", "OMSetStencilRef", "OMSetDepthBounds", "SetComputeRootDescriptorTable",
+        "SetGraphicsRootDescriptorTable", "SetComputeRoot32BitConstant", "SetGraphicsRoot32BitConstant",
+        "SetComputeRootShaderResourceView", "SetGraphicsRootShaderResourceView", "SetPipelineState",
+        "DrawInstanced", "DrawIndexedInstanced", "Dispatch", "DispatchX", "DispatchMesh", "DispatchMeshX",
+        "CopyBufferRegion", "CopyResource", "CopyResourceX", "CopyMemory", "ResolveSubresource",
+        "ResolveQueryData", "ExecuteIndirect", "Write32", "Write64", "WaitValue", "WaitValue64", "Sync",
+        "SetSampleMask",
+    ];
+    const REST: [&str; 18] = [
+        "Reset", "Close", "(an upload)", "ResourceBarrier", "(barrier groups)", "RSSetViewports",
+        "RSSetScissorRects", "OMSetBlendFactor", "SetDescriptorHeaps", "SetComputeRoot32BitConstants",
+        "SetGraphicsRoot32BitConstants", "IASetIndexBuffer", "IASetVertexBuffers", "OMSetRenderTargets",
+        "ClearRenderTargetView", "ClearDepthStencilView", "CopyTextureRegion", "(work of ours)",
+    ];
+    match op {
+        0..=28 => PLAIN[op as usize],
+        29..=46 => REST[op as usize - 29],
+        _ => "?",
+    }
+}
+
+/// [`tail`]: the last calls translated on this thread, oldest first (the
+/// thread's, so a list closed by it ends the text).
+pub(crate) fn tail_text() -> String {
+    if tail() == 0 {
+        return String::new();
+    }
+    TAIL.with_borrow(|ring| {
+        if ring.0.is_empty() {
+            return String::new();
+        }
+        let n = ring.0.len();
+        let last = ring.1.min(n as usize);
+        let mut text = format!("; the last {last} calls translated on this thread (VICTORY_LIST_TAIL):");
+        for k in 0..last {
+            let call = &ring.0[(ring.1 + n - last + k) % n];
+            let args = &call[2..2 + (call[1] as usize).min(12)];
+            text.push_str(&format!(
+                " {}[{}]",
+                if call[0] == u64::MAX { "a stream begins" } else { op_name(call[0]) },
+                args.iter().map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" ")
+            ));
+        }
+        text
+    })
+}
+
 /// Makes the calls of a stream on `list`: how many, and whether the last one
 /// closed it. Once `left` says so only what must not be lost is done.
 fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
+    let tail = tail();
+    if tail > 0 {
+        note_tail(u64::MAX, &[]);
+    }
     while i < stream.len() {
         let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
         let w = &stream[i + 1..i + 1 + len];
         i += 1 + len;
         calls += 1;
+        if tail > 0 {
+            note_tail(op, w);
+        }
         if calls % 64 == 0 {
             skip = left();
         }

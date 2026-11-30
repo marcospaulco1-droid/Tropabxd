@@ -230,31 +230,22 @@ fn drop_buf_barriers(barriers: &mut [D3D12_BUFFER_BARRIER]) {
 }
 
 /// Returns `buffer`, which a copy read, to where the list's later uses find
-/// it again. With enhanced barriers a buffer barrier from the copy's read to
-/// common access, as the narrow path makes: it names no legacy "state
-/// before", which for a source is the union of the list's reads of it
-/// (`VERTEX_AND_CONSTANT_BUFFER | COPY_SOURCE` in the census of 13:35: the
-/// debug layer's 527 on a legacy transition naming the copy's read only).
-/// Without them the legacy transition, whose before-state names that read.
+/// it again: the legacy transition to the common state. Its before-state
+/// names the copy's read; the state is in truth the union of the list's
+/// reads of the buffer (`VERTEX_AND_CONSTANT_BUFFER | COPY_SOURCE` in the
+/// census of 13:35: the debug layer's 527 on the 18th part of them). An
+/// enhanced barrier after the copy was tried and is worse by the layer's
+/// bookkeeping: a buffer the copy promoted in the legacy model takes none
+/// (its 1351, on every one; the census of 13:08); to the card both are the
+/// same wait for the read.
 ///
 /// # Safety
 /// `list` is open; `buffer` is live for the list's run.
 unsafe fn source_back(host: &Host, list: &ID3D12GraphicsCommandList, buffer: &ID3D12Resource) {
+    let _ = host;
     // SAFETY: the caller's: an open list, a live buffer.
     unsafe {
-        if enhanced_barriers(host) {
-            let mut back = [buf_barrier(
-                buffer,
-                D3D12_BARRIER_SYNC_COPY,
-                D3D12_BARRIER_SYNC_ALL,
-                D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                D3D12_BARRIER_ACCESS_COMMON,
-            )];
-            buffer_barriers(list, &back);
-            drop_buf_barriers(&mut back);
-        } else {
-            crate::barstat::rb(list, &[transition(buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
-        }
+        crate::barstat::rb(list, &[transition(buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
     }
 }
 
@@ -633,43 +624,13 @@ impl HostList {
                                 )]);
                                 wait_for_all(host, &self.list);
                             }
-                        } else if enhanced_barriers(host) {
-                            // (The same buffer, left a read source by its own
-                            // read: the write needs the copy destination. The
-                            // narrow path's `mid`: with enhanced barriers no
-                            // legacy "state before" is named.)
-                            let mut mid = [
-                                buf_barrier(
-                                    &between,
-                                    D3D12_BARRIER_SYNC_COPY,
-                                    D3D12_BARRIER_SYNC_COPY,
-                                    D3D12_BARRIER_ACCESS_COPY_DEST,
-                                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                                ),
-                                buf_barrier(
-                                    &from.buffer,
-                                    D3D12_BARRIER_SYNC_COPY,
-                                    D3D12_BARRIER_SYNC_COPY,
-                                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                                    D3D12_BARRIER_ACCESS_COPY_DEST,
-                                ),
-                            ];
-                            let ok = buffer_barriers(&self.list, &mid);
-                            drop_buf_barriers(&mut mid);
-                            if !ok {
-                                crate::barstat::rb(&self.list, &[transition(
-                                    &between,
-                                    D3D12_RESOURCE_STATE_COPY_DEST,
-                                    D3D12_RESOURCE_STATE_COPY_SOURCE,
-                                )]);
-                                crate::barstat::rb(&self.list, &[transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
-                                wait_for_all(host, &self.list);
-                            }
                         } else {
                             crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                             // (The same buffer, left in COPY_SOURCE by its own
                             // read: the write needs COPY_DEST - the narrow
-                            // path's `mid` barriers.)
+                            // path's `mid` barriers. In the legacy model, as
+                            // the copy read it in the legacy model: an
+                            // enhanced barrier on it here is the layer's 1351.)
                             crate::barstat::rb(&self.list, &[transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
                             wait_for_all(host, &self.list);
                         }
