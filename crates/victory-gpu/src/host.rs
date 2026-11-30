@@ -1447,6 +1447,11 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
             None => {}
         }
     }
+    // (The calls the thread translated last: a list the driver's `Close`
+    // refuses is one of ours that a stream of the title's was translated
+    // onto, and the debug layer runs too slow for the refusal to come.)
+    #[cfg(windows)]
+    text.push_str(&crate::list::thin::tail_text());
     tracing::error!("{text}");
     // Tests have no log: the reason goes to their output.
     #[cfg(test)]

@@ -229,6 +229,26 @@ fn drop_buf_barriers(barriers: &mut [D3D12_BUFFER_BARRIER]) {
     }
 }
 
+/// Returns `buffer`, which a copy read, to where the list's later uses find
+/// it again: the legacy transition to the common state. Its before-state
+/// names the copy's read; the state is in truth the union of the list's
+/// reads of the buffer (`VERTEX_AND_CONSTANT_BUFFER | COPY_SOURCE` in the
+/// census of 13:35: the debug layer's 527 on the 18th part of them). An
+/// enhanced barrier after the copy was tried and is worse by the layer's
+/// bookkeeping: a buffer the copy promoted in the legacy model takes none
+/// (its 1351, on every one; the census of 13:08); to the card both are the
+/// same wait for the read.
+///
+/// # Safety
+/// `list` is open; `buffer` is live for the list's run.
+unsafe fn source_back(host: &Host, list: &ID3D12GraphicsCommandList, buffer: &ID3D12Resource) {
+    let _ = host;
+    // SAFETY: the caller's: an open list, a live buffer.
+    unsafe {
+        crate::barstat::rb(list, &[transition(buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+    }
+}
+
 /// What the CPU does at submission for a copy at its place in a list.
 pub(super) struct Placed {
     pub(super) dst: usize,
@@ -608,7 +628,9 @@ impl HostList {
                             crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                             // (The same buffer, left in COPY_SOURCE by its own
                             // read: the write needs COPY_DEST - the narrow
-                            // path's `mid` barriers.)
+                            // path's `mid` barriers. In the legacy model, as
+                            // the copy read it in the legacy model: an
+                            // enhanced barrier on it here is the layer's 1351.)
                             crate::barstat::rb(&self.list, &[transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
                             wait_for_all(host, self);
                         }
