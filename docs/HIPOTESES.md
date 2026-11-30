@@ -1745,3 +1745,22 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   e do #3809 do autor). ASK_FIRST fica fora (o autor do #3854 tb descartou).
 - O GANHO real do split mostrado pelo autor: preparo 54-58 contra 62-63 ms na maquina dele. Aqui o escritorio
   ficou na faixa (o preparo ja estava a 27 com o conjunto). O ganho cresce em cenas de envio pesado.
+
+## H33 - CONFIRMADA 20261130 11:25 (run 112331): O COMPOSITOR DE DOIS PLANOS FUNCIONA
+- O conserto df82191dd (#ifdef HDR -> #if HDR): 0 falhas de compilacao (13.674 antes), 0 quebras, escritorio
+  24,6 nativo com DLSS+FG na config do bat. Piscadas do escritorio: 9 (o melhor: H26b 11, H25 41, inicio 90).
+- O QUE MUDOU NA APRESENTACAO: o plano de interface agora COMPÕE sobre a cena ("showing base plane only"
+  desapareceu) - a imagem apresentada e diferente (mais correta: a UI sobre a cena como o console faz).
+- O mapeamento das palavras do ambiente conferido: WORDS=22, MOST=9, LEAST=20, FILL=21 (o piso e a banda
+  chegam aos indices certos - as 9 piscadas provam).
+- Os erros de compilacao dos TESTES do victory-gpu sao pre-existentes do main do fork (o autor anota os
+  mesmos: "five that fail on main"); a lib compila e roda estavel - o merge #3102 verificado pelos pontos
+  duvidosos do agente (palavras do ambiente, wc_bar OR, remapping em tupla) confirmados por medida.
+
+## H28d - ESTAVEL, SEM GRAVACAO (run 112909): PREPARO 23 MS (o menor de todas)
+- O reteste dos 4 programas do #2900 rodou os 268 s SEM quebra (CARD_STEPS=2 com a quebra probabilistica
+  ainda pendente de barra no run_deferred), preparo 23 ms (o menor de todas as runs - o resumo do item 5 +
+  o conjunto), escritorio 24,9, barco 12,5 (3.590 draws na faixa). A gravacao falhou (o launcher pegou o
+  pid vazio) - o piscar das arvores fica sem veredito; retestar quando rodar de novo.
+- O PREPARO 23 ms e o marco do item 5 primeira parte: de 30-44 ms para 23. O que resta no preparo: os tells
+  de 6 mil copias (10-16 ms) e os copios (11-13 ms).
