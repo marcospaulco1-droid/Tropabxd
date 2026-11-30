@@ -2129,6 +2129,13 @@ pub(crate) struct HostList {
     /// Set once `deferred.prelude_uploads` is non-empty so `prelude_uploads`
     /// skips locking `deferred` on lists with none.
     has_prelude_uploads: std::sync::atomic::AtomicBool,
+    /// The refreshes of this list merged per copy (host copy, first, last
+    /// address), built at the close on the list's thread and read by the
+    /// submitting thread's `stale_under_flights` (three or more walks of
+    /// this list's steps a submission: the audit's item 5). Cleared at the
+    /// reset. The `writes_pending` filter stays at the reader: it changes
+    /// between the close and the read.
+    refresh_summary: std::sync::Mutex<std::sync::Arc<Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>>>,
     /// Set once `twins` is non-empty so `twins_written` skips locking on
     /// lists with no depth twins.
     has_twins: std::sync::atomic::AtomicBool,
@@ -5609,25 +5616,24 @@ fn blocked_with(written: &[(usize, usize)], runs: &[&HostList], count: bool, fil
 /// the title's bytes there would reach the card a submission late.
 fn stale_under_flights(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
     use std::sync::Arc;
-    // Per copy, the span of what is refreshed (a flush brings that much
-    // up to date at most).
+    // Per copy, the span of what is refreshed across all lists (the per-list
+    // summaries were built at their closes; audit item 5). The
+    // `writes_pending` filter stays here: it changes between the close and
+    // this read.
     let mut spans: Vec<(Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
-    // Where each copy is in it, if shaders may be writing it (none begins to
-    // while this runs): a frame has 20,000 refreshes of some 4,500 copies.
     let mut places: ByCopy<Option<usize>> = ByCopy::default();
     for list in runs {
-        for step in &list.deferred().copies {
-            if let Step::Refresh(shadow, address, len) = step {
-                let place = places.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| {
-                    shadow.writes_pending().then(|| {
-                        spans.push((shadow.clone(), *address, *address + *len));
-                        spans.len() - 1
-                    })
-                });
-                if let Some(i) = *place {
-                    let s = &mut spans[i];
-                    (s.1, s.2) = (s.1.min(*address), s.2.max(*address + *len));
-                }
+        let summary = list.refresh_summary.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (shadow, address, to) in summary.iter() {
+            let place = places.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| {
+                shadow.writes_pending().then(|| {
+                    spans.push((shadow.clone(), *address, *to));
+                    spans.len() - 1
+                })
+            });
+            if let Some(i) = *place {
+                let s = &mut spans[i];
+                (s.1, s.2) = (s.1.min(*address), s.2.max(*to));
             }
         }
     }
@@ -7294,6 +7300,7 @@ impl Host {
                 twins: Mutex::default(),
                 alias_tracker: Mutex::default(),
                 has_prelude_uploads: std::sync::atomic::AtomicBool::new(false),
+            refresh_summary: std::sync::Mutex::new(std::sync::Arc::new(Vec::new())),
                 has_twins: std::sync::atomic::AtomicBool::new(false),
                 prelude,
                 pipelines,
@@ -10436,6 +10443,25 @@ impl HostList {
         if !coming_at_submit() {
             self.take_coming();
         }
+        // (Audit item 5: the refreshes merged per copy, once, here on the
+        // list's thread - the submitting thread reads the summary instead of
+        // walking these steps three or more times a submission.)
+        {
+            let mut spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
+            let mut places: std::collections::HashMap<usize, usize> = Default::default();
+            for step in &self.deferred().copies {
+                if let Step::Refresh(shadow, address, len) = step {
+                    let key = std::sync::Arc::as_ptr(shadow) as usize;
+                    let i = *places.entry(key).or_insert_with(|| {
+                        spans.push((shadow.clone(), *address, *address + *len));
+                        spans.len() - 1
+                    });
+                    let sp = &mut spans[i];
+                    (sp.1, sp.2) = (sp.1.min(*address), sp.2.max(*address + *len));
+                }
+            }
+            *self.refresh_summary.lock().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::new(spans);
+        }
         crate::cardmeter::end(&self.list, crate::cardmeter::Span::from_raw(self.pipeline_meter.swap(u32::MAX, Ordering::Relaxed)));
         crate::cardmeter::end_named(
             &self.list,
@@ -10609,6 +10635,7 @@ impl HostList {
         }
         self.recycle_read_backs();
         self.deferred().clear();
+        *self.refresh_summary.lock().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::new(Vec::new());
         self.batch_args.lock().unwrap_or_else(|e| e.into_inner()).1 = 0;
         self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
