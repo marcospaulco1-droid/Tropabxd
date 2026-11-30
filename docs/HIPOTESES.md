@@ -1621,3 +1621,29 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - ONDE OS 60 FICARAM: escritorio 27,3 com preparo 27 ms - o resto do caminho para 60 e as duas frentes de
   codigo (bit de sujeira ja otimizado pelo PAGE_STAMPS; repartir o preparo por threads, item 1 do What is
   next do fork, sem implementacao em nenhum lugar). DLSS quality no barco segue a resposta da GPU (14,3).
+
+## H24 - REFUTADA 20261130 07:45 (run 073348): A SEGUNDA ETAPA OPT-IN QUEBRA
+- C8 + VICTORY_SUBMIT_SPLIT=1;OFF_LINE=1;ASK_FIRST=1 (os tres existem no nosso exe, opt-in; o foxhound v0.8.2 os
+  liga por padrao): SUBMIT_SPLIT ativou ("submissions are sent by a thread of their own") e o PROCESSO SAIU aos
+  115 s de mundo; o jogador viu TEXTURAS PISCANDO/RECAREGANDO ao vivo (corrida do segundo estagio: textura velha
+  na tela). Nao adotado. A gravacao falhou (cancelei sem querer a TaskOutput com o gravador rodando - nao
+  cancelar TaskOutput com screenrec em background).
+
+## FOXHOUND ANALISADO (pedido do jogador, 30/11 07:40) - readmet3xt-lab/foxhound
+- dd8c48abb "Refreshes: a submission guards the view memory it refreshes in one go" (VICTORY_GUARD_BATCH,
+  +149/-5): nos deles, guards 156 -> 60/quadro, guarding 20 -> 7 ms, publishing 5 -> 1 ms, esperas do lock de
+  guards na thread que submete 6,2 -> 2,6 por cento. E' a porta do commit a6567e07 do PROPRIO trustno1 (nao
+  buscavel: deve estar num PR nao mesclado). NAO PORTADO hoje: nosso watch.rs ja tem os guards em STRIPES (do
+  #3102), o diff deles parte do lock unico, e adaptar mexeria na area do deadlock recem-consertado por ~2 ms.
+- v0.8.2: launcher por padrao DLSS Balanced + SUBMIT_SPLIT/ASK_FIRST/OFF_LINE - testamos: quebra (H24).
+- 8550b9f37 (honestidade deles): "Recommended keeps a steady 30 fps; 60 stays a choice (uneven in busy scenes)".
+- 03cd74753 VICTORY_CARD_BATCH (compare/rehash em um dispatch, on); 03ab73969 VICTORY_HOST_FLOAT; 4ec928a61
+  emissores de particulas da GPU traduzem (imagem!); e659ba8c4 contador de helpers uma vez.
+- #3854 do trustno1 (hoje, 81 commits +19.683): VICTORY_PERF_NEXT (SUBMIT_SPLIT por padrao sob o mestre,
+  AVX2 para compare/merge do shadow). MEDIDO POR ELE numa 5090: 18,0 -> 18,6 fps (+3 por cento), preparo
+  38,4 -> 36,0 ms. ASK_FIRST e outros: "tried and dropped" por ele tambem. Conclusao com numeros do autor:
+  o segundo estagio vale +3 por cento na mao de quem o escreveu - portar os 81 commits na nossa arvore
+  (7 arquivos em comum muito mudados) por 2,5 ms nao paga o risco hoje. VIGIAR ate mesclar no main.
+- CONCLUSAO HONESTA DOS 60: o melhor numero nativo conhecido no ecossistema e ~18 fps (autor do fork, 5090).
+  O nosso jogavel com imagem COMPLETA: DLSS quality + FG 2x (perfil salvo do jogador) = ~25-28 apresentados.
+  A fila de codigo continua: item 5 do audit (resumos por lista) e o gather (relato pronto para colar).
