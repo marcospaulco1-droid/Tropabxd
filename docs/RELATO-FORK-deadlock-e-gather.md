@@ -67,3 +67,28 @@ opt-in CPU set of #3102 + the #1925 ports all ON (`PAGE_STAMPS`, `LAZY_READS`, `
 (`BVH_BUILDER=1;ACTIVATE_RAYS=1`) + `AMBIENT_FLOOR=0.25` + `TEXTURES_IN_PC=1`:
 office scene 27.3 fps (frame 37 ms; submitting thread 27 ms of it), measured over 300 s windows.
 The same set without `SWEEP_ASIDE` etc. measured 24.0. Baseline without the opt-in set: 21.8-23.1.
+
+---
+
+## D) ROOT CAUSE of the intermittent 0x80070057 crashes (debug layer, exact)
+
+With `VICTORY_D3D12_DEBUG=1` (diag build), the layer logs **4,740 warnings, one class**:
+
+```
+D3D12: ExecuteCommandLists: Using SetComputeRootShaderResourceView on Command List:
+Resource state (0x400: D3D12_RESOURCE_STATE_COPY_DEST) (promoted from COMMON state) of
+resource ('title buffer 0x71f31dcd0+0x800 on the card') (subresource: 0) is invalid for
+use as a root shader resource. Expected: 0x40 (NON_PIXEL_SHADER_RESOURCE).
+```
+
+A 2 KiB title buffer (the constants ring that `VICTORY_CARD_STEPS=2` copies **on the card**) is
+left in COPY_DEST by the card-side copy, and the draw that reads it through a root SRV lands in
+the same batch **without a COPY_DEST → NON_PIXEL_SHADER_RESOURCE barrier**. When the batch closes
+in that state the driver refuses (`0x80070057`, "a command recorded into it was invalid") — our
+intermittent crashes at 112-233 s, with the card **inside** its budget (so PR #1944's budget gate
+does not cover it). `VICTORY_CARD_STEPS=0` removes both the warnings and the crash but costs
+~9 ms of submitting-thread time (the CPU redoes the ring copies) — too much as a default.
+
+**Suggested fix:** emit the barrier when recording a draw whose root SRV names a buffer whose
+tracked state is COPY_DEST (or when the card-side copy is followed in the same list by an SRV
+bind). Happy to test any candidate on this machine.

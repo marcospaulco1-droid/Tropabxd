@@ -1664,3 +1664,22 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   repitir a C6 quando sobrar slot para a mesma decisao). Escritorio das tres: 23,9 / 22,1 / (3a a ler).
 - O QUE A C10 COMPRA: sessao longa sem a queda da linha da VRAM (a classe de quebra que o jogador pegou),
   RESIDENCY_PRIORITY para render targets, hot paths do refresh (locks, ask_once, copias pequenas paralelas).
+
+## H28b/H28c - CAUSA RAIZ DAS QUEBRAS ACHADA 20261130 09:15 (runs 090348 e 091119): BARRA FALTANDO COPY_DEST -> SRV
+- H28b (build diag + VICTORY_D3D12_DEBUG=1): o debug layer falou 4.740 vezes a mesma classe: "SetComputeRoot-
+  ShaderResourceView: Resource state (0x400: COPY_DEST, promoted from COMMON) of resource (title buffer ...+0x800
+  on the card) invalid for use as a root shader resource; Expected 0x40 NON_PIXEL_SHADER_RESOURCE". Um buffer de
+  2 KiB do anel de constantes que o VICTORY_CARD_STEPS=2 copia NA PLACA fica em COPY_DEST e o draw que o le
+  via root SRV entra no mesmo lote SEM A BARRA COPY_DEST -> NON_PIXEL_SHADER_RESOURCE. Quando o lote fecha nesse
+  estado pior, o D3D12 recusa: o 0x80070057 das quebras (probabilistico, dentro do orcamento - por isso o
+  conserto do #1944 nao o cobre).
+- H28c (CARD_STEPS=0, a CPU faz as copias do anel): ZERO 0x80070057 e ZERO avisos COPY_DEST na run inteira
+  (a causa confirmada pela ausencia), MAS o preparo sobe (escritorio 32, barco 45 ms; copias 18-24 ms) e a
+  GPU espera (29,7-63,9 ms: sem CARD_STEPS o anel chega tarde) - fps 13,1/8,4. Custo alto demais como padrao.
+- O CONCERTO CERTO (na fila): gravar a barra COPY_DEST -> NON_PIXEL_SHADER_RESOURCE no host list entre a copia
+  do anel na placa e o primeiro draw que a le (o estado e' rastreado pela camada; o debug layer prova que a
+  transicao falta). OU adotar o porto do upstream (o autor esta comitando exatamente esta area: #3854/#3881).
+  Relato ao fork atualizado com este achado - e' o bug de maiores consequencias para todo mundo.
+- H28 (os 4 hashes do #2900 postos fora): INCONCLUSIVA - quebrou aos 112 s pelo mesmo 0x80070057 antes das
+  janelas de comparacao (a quebra acontece DENTRO do orcamento; o #1944 nao a cobre). A opcao de capar os 4
+  programas fica para o jogador decidir depois que a barra for consertada.
