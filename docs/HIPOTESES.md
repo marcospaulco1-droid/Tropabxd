@@ -1725,3 +1725,13 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   * PARA O JOGADOR: colar o relato docs\RELATO-FORK-deadlock-e-gather.md num issue do fork (secoes A-E:
     deadlock consertado, raiz do 0x80070057 com o debug layer, pergunta do gather) - a resposta deles pode
     encurtar semanas.
+
+## H30 - INCONCLUSIVA/NEUTRA 20261130 10:35 (run 102544): O RESUMO DAS REFRESHES (audit item 5, 1a parte)
+- A C11 com o resumo (443cf264e: as listas guardam os spans mesclados fechados na thread de lista; a submissao
+  le os resumos): escritorio 19,2 vs 22,4 da C11-1 - dentro da variancia de cena (preparo 31 vs 30: NEUTRO).
+- LEITURA: o ganho do resumo e real em teoria (3-6 caminhadas de 20 mil passos viram leituras de Arc) mas o
+  tempo que sobra na submissao e dominado pelas REFRESHES em si (os tells de 6 mil copias) e pelos copias -
+  a caminhada era a parte barata. O audit do fork ja dizia: o item 5 encurta o que o segundo estagio (item 6)
+  tem de repartir. O ganho grande exige o item 6.
+- O resumo fica (nao custa; a arquitetura do item 6 o usa). A frente continua: o item 6 (envio em thread
+  propria) e o autor esta nela agora (#3854: SUBMIT_SPLIT por padrao sob o mestre; portar quando mesclar).
