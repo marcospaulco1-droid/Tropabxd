@@ -48,7 +48,8 @@ def main():
                 continue
             m = [st.median(x[0][k] for x in b) for k in range(10)]
             resto = m[1] - m[2] - m[5] - m[7] - m[8]
-            label = f"{lo//1000}-{hi//1000}k" if hi != 9000 else "tudo"
+            # the total row is the one that spans the whole range; the 4k-9k band used to be labelled "tudo" too
+            label = "tudo" if (lo, hi) == (500, 9000) else f"{lo//1000}-{hi//1000}k"
             print(f"{run[-6:]:16s} {label:10s} {len(b):3d} {m[0]:5.1f} {m[1]:6.1f} {m[2]:7.1f} {m[3]:6.1f} {m[5]:6.1f} {m[7]:6.1f} {m[8]:6.1f} {resto:6.1f}")
 
 

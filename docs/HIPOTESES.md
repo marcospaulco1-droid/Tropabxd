@@ -1945,6 +1945,81 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - A TROCA DA BASE DO JOGADOR (C11 -> C12) ESPERA PEDIDO EXPLICITO (AGENTS.md). O JOGAR-C12.bat abre esta
   configuracao (base: a run 170520) para o jogador comparar.
 
+## H55 - C13 (nvidiafork11 = C12 + PRs #4148 #4138 #4144 #4161), primeira run (20261130-181503, zero falhas, 255 s): SEM GANHO DE FPS
+- C13 = o commit da C12 (591038736) + quatro cherry-picks limpos da noite de 30/11: #4148 aneis de historia
+  BC6H/BC7 por thread (bcpack); #4138 "victory-reaper" e "victory-sweep" (soltar objetos D3D12 e varrer em fios
+  de fundo); #4144 BLAS/TLAS do RT por hardware (IBs limitados em cache, estado de sanitizacao deduplicado);
+  #4161 texturas vigiadas por escrita depois da quinta conferida. Tradutor intocado: WarmOnly 18:14 com
+  25.985 no cache e 0 traduzidos; biblioteca e 103.801 shaders copiados da C12.
+- MEDIANA 17,6 (C12: 18,8/17,9/18,3/18,2, media 18,3). Janela pesada (>= 2.000 draws, tools\perframe.py):
+  16,6 contra 16,7-17,2 da C12 - DENTRO DO RUIDO, SEM GANHO.
+- O QUE MUDOU POR DENTRO (mediana da janela pesada, H54 -> H55): o envio quase nao espera mais a placa
+  (0,9 ms contra 4,6; settles 0,2 contra 0,9 por quadro) e a placa fica LIVRE 9,9 ms por quadro (C12: 1,7) -
+  o gargalo nao e' o envio nem a placa (ocupada 82% contra 97%), e' o lado do CPU; PREPARO 38,9 contra 29,7
+  (copia+preenchimento 3,2 contra 1,9; relay 17,2 ms pousando contra 12,5); o trabalho saiu do envio e nao
+  voltou como quadro.
+- RT por hardware: #4144 cortou as CONTAGENS (IBs limitados 63.815 contra 79.943; VBs sanitizados 511 mil
+  contra 627 mil; refits 42 mil contra 57 mil) mas o BLAS prep por quadro nao caiu (39.331 ms / 5.416 quadros
+  = 7,3 contra 35.331 / 5.660 = 6,2) - a H55 tinha 23% mais BLAS vivos (10.318 contra 8.358): por BLAS vivo
+  saiu ~10% mais barato; escondido pela cena.
+- CACHE DE DRIVER E' POR CAMINHO DO EXE (medido 18:14): a C13 abriu a pasta 49703f9e1271372c em
+  D:\Caches\D3DSCache vazia ao rodar o WarmOnly; a da C12 (fb6d1bad8438ccf0) tem 788 MB. Copiados os
+  containers .dxcache e -wal da C12 para a pasta da C13: ACEITOU - fila de PSOs em jogo com pico 1 (uma arvore
+  fria comeca com 994), "loaded=3666". Regra 30 ganha um atalho: arvore com o mesmo tradutor nao precisa de
+  run de aquecimento, basta copiar o cache de driver depois da primeira execucao do exe novo.
+- PADROES QUE O PR #4138 VIROU (tools\defaults_audit.py 591038736..5633a9e80; nenhum estava no ambiente,
+  logo FICARAM LIGADOS na H55 sem ninguem decidir - regra 29): VICTORY_SWEEP_AHEAD on (as varreduras nao
+  acalmam mais a placa), VICTORY_REAPER on (soltar D3D12 em fio de fundo), VICTORY_ASYNC_SWEEP on,
+  VICTORY_SPARE_KEEP_FREE_MB 2048 (era 8192). Um decidir por linha = H56 (os tres desligados).
+- SISTEMA (sys.csv, mediana depois do boot): CPU do PC 98,5% com o victory.exe em 52,3% - em AMBAS as
+  arvores (H54: 95% e 51,8%); na referencia da regra 11 (144822) o jogo era 74% de 85%. Quase metade da
+  maquina e' gasta fora do processo do jogo. Quem gasta: tools\procs.py (o da H56 quebrou; resposta na H57).
+- Texturas esperando sala 3.761 (C12 2,4-2,9 mil); VRAM 14.706 MiB; piscar 14 em 990 (1,4%; C12 3 em 165).
+  A gravacao comecou aos ~110 s (meu laco de espera procurava o processo errado - o titulo roda dentro do
+  victory.exe, nao em game_scarlett_master.exe) e pegou o editor do jogador por cima do jogo nos quadros 114-130:
+  nao compara com a folha da H54.
+
+## H56 - C13 COM OS TRES PADROES DO PR #4138 DESLIGADOS (run 20261130-182721, zero falhas, 261 s): 19,1 FPS - A MELHOR MEDIANA ATE AQUI (uma amostra)
+- VICTORY_SWEEP_AHEAD=0; VICTORY_REAPER=0; VICTORY_ASYNC_SWEEP=0 sobre a C13 (o resto igual a H55). Mediana
+  19,1 (H55 com os tres ligados: 17,6; C12: 18,8 / 17,9 / 18,3 / 18,2). Por faixa de draws contra a H54:
+  24,8 x 22,2 / 19,4 x 17,8 / 17,8 x 16,1.
+- Janela pesada (tools\perframe.py) na MESMA carga de cena da H55 (28,7 mil chamadas por quadro x 28,3 mil):
+  preparo 32,2 x 38,9; copia+preenchimento 2,2 x 3,2; placa livre 2,7 x 9,9 ms; placa ocupada 95% x 82%; relay
+  pousando 14,2 x 17,2; envio esperando 2,8 x 0,9 ms (voltou a esperar um pouco: o trabalho que saiu do envio
+  NAO voltou como quadro quando foi para os fios de fundo).
+- A C13 com os tres desligados fica na faixa da C12 a mesma carga (C12 164234: 28,8 mil chamadas, preparo 34,5,
+  17,9 fps na janela pesada; H56: 32,2 e 17,8). OS QUATRO PRs NAO DAO FPS MENSURAVEL NESTE PC; o que da e' NAO
+  ligar os fios de fundo do #4138 numa maquina de 6 nucleos (Ryzen 5 7600).
+- DOIS AVISOS: (1) 5 shaders traduzidos em jogo (o pipeline pede repeticao antes de comparar FPS); (2) a soma
+  "CPU do PC menos victory.exe" deu 33% nesta run e 44% na H55 - parte da diferenca H55 -> H56 pode ser carga
+  EXTERNA ao jogo, nao os switches. A H57 repete a H56 com dois amostradores ao lado (procs.py, threads.py).
+
+## H57 - REPETICAO DA H56 (run 20261130-183913, zero falhas, 261 s): 19,6 FPS - A H56 SE SUSTENTA
+- 19,6 (H56: 19,1). DUAS AMOSTRAS da C13 com os tres padroes do #4138 desligados: 19,1 / 19,6, acima das quatro
+  da C12 (17,9-18,8; media 18,3) e da H55 (17,6, com os padroes ligados). Por faixa: 26,0 / 18,3 / 19,7 / 18,0.
+  Aviso que ficou: 2 shaders traduzidos em jogo nas duas (de 3.717).
+- O AMBIENTE DA C13 PARA O JOGADOR = o da C12 + VICTORY_SWEEP_AHEAD=0;VICTORY_REAPER=0;VICTORY_ASYNC_SWEEP=0.
+  A troca da base (C12 -> C13) segue esperando pedido explicito do jogador (AGENTS.md).
+
+## QUEM GASTA O CPU (H57; tools\procs.py por processo, tools\threads.py por fio - tempo de CPU, nao de relogio)
+- FORA do jogo, nesta run: System 6,3%; chrome.exe 3,4%; Fluxer 2,9%; nossos amostradores 2,8%; dwm 1,5%;
+  kernel 22,5% do PC no total. Na H54 e na H55 a soma fora do jogo deu 40-44%: as 18:36, com o jogo FECHADO, o
+  processo de GPU do Chrome (aba "NEXUS") media 45% do PC - a carga dele muda de run a run, e o jogo roda em
+  prioridade baixa: perde nucleos para ela. E' o navegador do jogador: fechar a aba durante as runs e ao jogar e'
+  decisao dele. Enquanto estiver aberta, comparar so' runs com carga parecida (a coluna "CPU do PC menos
+  victory.exe" do sys.csv, de 24 a 44% no dia).
+- DENTRO do victory.exe, 281 s: 7,7 fios logicos de 12 (64% do PC). Sem nome (fios do titulo e da runtime):
+  80 fios, 2,74. NOSSOS: victory-list-0..5 (traducao das listas) 2,00; "D3D Background Thread" 0..3, 0,71;
+  victory-submit 0,43; victory-wide-0..3 0,29; victory-late-wait 0,14; victory-relay 0,13; dstorage 0,3+;
+  victory-send 0,07; victory-heap-sync 0,06; victory-aside 0,06; decodificador XMA 0,1.
+- POR QUADRO de 51 ms sao ~390 ms de tempo de CPU: ~140 do titulo, ~250 da camada e da runtime - traducao das
+  listas ~100 (28 mil chamadas, 5,7 us cada), D3D Background ~36, submit ~22 (o preparo de ~27 ms de relogio e'
+  trabalho real, nao preemptacao), relay + late-wait + wide + send + heap-sync + aside ~38, e ~37 em fios abaixo
+  dos 26 primeiros. PARA 60 FPS a camada teria de cair de ~250 para menos de 40 ms de CPU por quadro e o titulo
+  passaria a usar 8,5 dos 12 fios. O maior item nosso e' a traducao das listas.
+- A PLACA e' o outro teto: nas runs com CPU de sobra (H56) ela fica a 95% com 41-44 ms por quadro nas ~230
+  listas do titulo. Censo por pipeline = H58 (VICTORY_CARD_METER_PIPELINES=1).
+
 ## A PAREDE HOJE (C12 final, H54; medianas por quadro) E O CAMINHO PARA 60
   quadro 54,9 ms = preparo 25,5 (relogio de escrita 4, passos das listas ~15 dos quais refreshes 8-10,
   envio 5) + espera de GPU 5,2 + copia de volta 9,2 (em thread do lado) + resto ~13 (o proprio jogo)
