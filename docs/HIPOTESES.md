@@ -1683,3 +1683,17 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - H28 (os 4 hashes do #2900 postos fora): INCONCLUSIVA - quebrou aos 112 s pelo mesmo 0x80070057 antes das
   janelas de comparacao (a quebra acontece DENTRO do orcamento; o #1944 nao a cobre). A opcao de capar os 4
   programas fica para o jogador decidir depois que a barra for consertada.
+
+## H28c - VEREDITO 20261130 09:20: MITIGA CARO; O CONCERTO E' A BARRA
+- CARD_STEPS=0: ZERO quebras e ZERO avisos COPY_DEST (causa confirmada pela ausencia), MAS preparo +5-9 ms
+  (a CPU refaz as copias do anel) e GPU espera 30-64 ms (o anel chega tarde): 13,1/8,4 fps. NAO como padrao -
+  CARD_STEPS=2 fica.
+- O conserto real: gravar a barra COPY_DEST -> NON_PIXEL_SHADER_RESOURCE no host list entre a copia do anel na
+  placa e o primeiro draw que a le. O caminho: as copias de refresh na placa (shadow.rs lado do card) + a
+  composicao do lote (host.rs batch). Trabalho fino na maquinaria da ponte de memoria - na fila, com o relato
+  no fork como caminho rapido (o autor conserta na maquinaria dele).
+- AS LUCES: a banda 1,2-2,0 (adotada) deixou as piscadas do escritorio em 11 (de 90); o piscar residual e'
+  estocastico (sondas atualizando). AS TEXTURAS (planta/arvores): eviccao OFF cortou metade (90 -> 41); o que
+  sobra e a fila esperando sala (#3829) - o porto do #3848 (contagem unica) esta commitado na C10 e o teste
+  com a eviccao ON (H27, 20 piscadas) ainda perde para a eviccao OFF (11): a fila de adocao decide com mais
+  runs. AS CUTSCENES: o ritmo e do titulo; TEXTURE_CATCHUP=1 e a proxima coisa testavel.
