@@ -1590,3 +1590,23 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - RESUMO DO TRADE-OFF PARA O JOGADOR: C6 = 16,4 fps nativos com a imagem de 99 por cento (195 estagios de GS
   fora); C9 = imagem COMPLETA (0 recusas, GS desenhando) a 8,1 nativos / 12,9 com DLSS quality / ~25-28
   apresentados com o FG 2x do perfil salvo dele. A diferenca concentra numa passada de sondas de luz.
+
+## H20 - CONFIRMADA (no escritorio) 20261130 07:00 (run 064627): PAGE_STAMPS=1 FAZ O QUE PROMETE
+- C8 + VICTORY_PAGE_STAMPS=1 (a tabela por pagina em vez da arvore do diario; switch conferido no launch.json):
+  escritorio 23,7 fps (C8 sem: 21,8; C6: 23,1), preparo 31 -> 28 ms; a linha "preparing per frame" mostra o
+  efeito: refreshes em 26 flushes de 5.983 (antes: 44 de ~9.800) e o ratio copy-nothing 85 -> 59 por cento.
+  Barco 9,9 vs 13,3 confundido pela variancia de cena (GPU 10,1, draws 3.304). Adotando no ambiente da
+  nvidiafork6.
+- O QUE AINDA SOBRA NO PREPARO (H20, barco): refreshes 16,8 ms com 3.506 copy-nothing (o termo maior),
+  write watch 4,8, flights 2,4, copies 1,7. A sugestao do #2842 (bit de sujeira por copia para NAO entrar na
+  fila) e o VICTORY_LAZY_READS do mesmo PR sao os proximos alvos.
+
+## H21 - CONFIRMADA NO ESCRITORIO 20261130 07:00 (run 065335): PAGE_STAMPS + LAZY_READS
+- C8 + os dois switches do PR #3102 contra a tempestade de refreshes: escritorio 24,0 fps (H20: 23,7; C8 sem:
+  21,8; C6: 23,1), preparo 26 ms, barco 13,7 (GPU 5,7). ADOPTADOS no ambiente da nvidiafork6.
+- O termo refreshes segue maior no barco (22,3 ms na amostra; 3.546 copy-nothing). Para MATE-LO de vez falta
+  codigo (a sugestao do #2842: bit de sujeira por copia para o refresh nem entrar na fila) e depois repartir o
+  preparo por threads (o item 1 do What is next do fork). Sao as duas frentes de codigo restantes ate os 60.
+- PANORAMA 30/11 07:00: escritorio 24 fps na familia C8; C9 (imagem completa) 12,9 com DLSS; C6 16,4 nativa.
+  As 60 com RT completo exigem as duas frentes de codigo acima - switch nenhum resta por testar com evidencia
+  (H14d, H17, H20, H21 fecharam a lista).
