@@ -3311,18 +3311,24 @@ pub(crate) fn let_go_idle() {
                 if bytes >= most {
                     break;
                 }
-                {
+                // (A tabela e' solta ANTES do evict: `evict_one` toma o `made`
+                // da textura, o STAGING e o guarda de leitura da memoria do
+                // titulo, e o titulo toma esses guardas e depois pede a tabela
+                // (create_at_address -> hand_out_resource). Segurando a tabela
+                // aqui, a varredura e a criacao de um recurso do titulo se
+                // esperam para sempre - medido no deadlock da C8, dump
+                // 20261129-232248: submit em let_go_idle e title-main em
+                // hand_out_resource, cada um num lock_contended.)
+                let these: Vec<usize> = {
                     let all = textures();
-                    for &(_, at) in chunk {
-                        if bytes >= most {
-                            break;
-                        }
-                        if !all.contains(&at) {
-                            continue;
-                        }
-                        if let Some(host) = evict_one(at, &mut went, &mut bytes, &mut first) {
-                            to_retire.push(host);
-                        }
+                    chunk.iter().filter(|&&(_, at)| all.contains(&at)).map(|&(_, at)| at).collect()
+                };
+                for at in these {
+                    if bytes >= most {
+                        break;
+                    }
+                    if let Some(host) = evict_one(at, &mut went, &mut bytes, &mut first) {
+                        to_retire.push(host);
                     }
                 }
                 for host in to_retire.drain(..) {
@@ -3338,14 +3344,20 @@ pub(crate) fn let_go_idle() {
                 let take = left.min(SCAN_CHUNK);
                 let mut count = 0usize;
                 let mut last = cursor;
-                {
+                // (O mesmo: nada de `evict_one` sob o lock da tabela.)
+                let these: Vec<usize> = {
                     let all = textures();
+                    let mut v = Vec::new();
                     for &at in all.range(cursor..).take(take) {
                         count += 1;
                         last = at;
-                        if let Some(host) = evict_one(at, &mut went, &mut bytes, &mut first) {
-                            to_retire.push(host);
-                        }
+                        v.push(at);
+                    }
+                    v
+                };
+                for at in these {
+                    if let Some(host) = evict_one(at, &mut went, &mut bytes, &mut first) {
+                        to_retire.push(host);
                     }
                 }
                 for host in to_retire.drain(..) {
