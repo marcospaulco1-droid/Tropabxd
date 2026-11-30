@@ -229,6 +229,35 @@ fn drop_buf_barriers(barriers: &mut [D3D12_BUFFER_BARRIER]) {
     }
 }
 
+/// Returns `buffer`, which a copy read, to where the list's later uses find
+/// it again. With enhanced barriers a buffer barrier from the copy's read to
+/// common access, as the narrow path makes: it names no legacy "state
+/// before", which for a source is the union of the list's reads of it
+/// (`VERTEX_AND_CONSTANT_BUFFER | COPY_SOURCE` in the census of 13:35: the
+/// debug layer's 527 on a legacy transition naming the copy's read only).
+/// Without them the legacy transition, whose before-state names that read.
+///
+/// # Safety
+/// `list` is open; `buffer` is live for the list's run.
+unsafe fn source_back(host: &Host, list: &ID3D12GraphicsCommandList, buffer: &ID3D12Resource) {
+    // SAFETY: the caller's: an open list, a live buffer.
+    unsafe {
+        if enhanced_barriers(host) {
+            let mut back = [buf_barrier(
+                buffer,
+                D3D12_BARRIER_SYNC_COPY,
+                D3D12_BARRIER_SYNC_ALL,
+                D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                D3D12_BARRIER_ACCESS_COMMON,
+            )];
+            buffer_barriers(list, &back);
+            drop_buf_barriers(&mut back);
+        } else {
+            crate::barstat::rb(list, &[transition(buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+        }
+    }
+}
+
 /// What the CPU does at submission for a copy at its place in a list.
 pub(super) struct Placed {
     pub(super) dst: usize,
@@ -604,6 +633,38 @@ impl HostList {
                                 )]);
                                 wait_for_all(host, &self.list);
                             }
+                        } else if enhanced_barriers(host) {
+                            // (The same buffer, left a read source by its own
+                            // read: the write needs the copy destination. The
+                            // narrow path's `mid`: with enhanced barriers no
+                            // legacy "state before" is named.)
+                            let mut mid = [
+                                buf_barrier(
+                                    &between,
+                                    D3D12_BARRIER_SYNC_COPY,
+                                    D3D12_BARRIER_SYNC_COPY,
+                                    D3D12_BARRIER_ACCESS_COPY_DEST,
+                                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                                ),
+                                buf_barrier(
+                                    &from.buffer,
+                                    D3D12_BARRIER_SYNC_COPY,
+                                    D3D12_BARRIER_SYNC_COPY,
+                                    D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                                    D3D12_BARRIER_ACCESS_COPY_DEST,
+                                ),
+                            ];
+                            let ok = buffer_barriers(&self.list, &mid);
+                            drop_buf_barriers(&mut mid);
+                            if !ok {
+                                crate::barstat::rb(&self.list, &[transition(
+                                    &between,
+                                    D3D12_RESOURCE_STATE_COPY_DEST,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                )]);
+                                crate::barstat::rb(&self.list, &[transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                                wait_for_all(host, &self.list);
+                            }
                         } else {
                             crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                             // (The same buffer, left in COPY_SOURCE by its own
@@ -662,16 +723,15 @@ impl HostList {
                 // SRV (14,818 in the run of 12:11) and the next placed
                 // copies read it as a source (30,926), both invalid
                 // mid-batch; the narrow path already returns both sides to
-                // COMMON. Later binds and copies re-promote them.)
+                // COMMON. Later binds and copies re-promote them. The
+                // destination's before-state is exact (the copy wrote it);
+                // the source's is a union of reads, so it goes back the
+                // narrow way where the card has enhanced barriers.)
                 wait_for_all(host, &self.list);
                 if let Some(from) = &own
                     && from.buffer.as_raw() != to.buffer.as_raw()
                 {
-                    crate::barstat::rb(&self.list, &[transition(
-                        &from.buffer,
-                        D3D12_RESOURCE_STATE_COPY_SOURCE,
-                        D3D12_RESOURCE_STATE_COMMON,
-                    )]);
+                    source_back(host, &self.list, &from.buffer);
                 }
                 crate::barstat::rb(&self.list, &[transition(
                     &to.buffer,
@@ -772,10 +832,10 @@ impl HostList {
             }
             wait_for_all(host, &self.list);
             self.list.CopyBufferRegion(&cbv_buf, at, &from.buffer, from.offset(src as u64), len as u64);
-            // (The read left `from.buffer` in COPY_SOURCE; a later copy
+            // (The read left `from.buffer` a copy source; a later copy
             // writing it in the same list was invalid - 377 in the census
-            // run of 13:35. Back to COMMON, like the other place paths.)
-            crate::barstat::rb(&self.list, &[transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+            // run of 13:35. Back the narrow way.)
+            source_back(host, &self.list, &from.buffer);
             crate::barstat::rb(&self.list, &[transition(
                 &cbv_buf,
                 D3D12_RESOURCE_STATE_COPY_DEST,
@@ -845,7 +905,7 @@ impl HostList {
                 crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                 // (Same war return the narrow path makes: a later write to
                 // the source in the same list is invalid in COPY_SOURCE.)
-                crate::barstat::rb(&self.list, &[transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+                source_back(host, &self.list, &from.buffer);
                 wait_for_all(host, &self.list);
             }
         }
