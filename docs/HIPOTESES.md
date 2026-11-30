@@ -1771,6 +1771,41 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - CORRECAO DE LEITURA: o censo da 121128 completo tem depth-read 343.453 - meu "0" foi o log parcial do meio
   da run (a classe aparece quando o mundo entra). Nas duas runs com split.
 
+## H36 - REFUTADA (run 20261130-124640, play release, 300 s): AS BARREIRAS NAO SAO A CAUSA DA QUEBRA
+- Release com o conjunto COMPLETO (29456a85e + 3f6f0cc20 + 9416caad0): quebra 0x80070057 aos 133 s de mundo,
+  na transicao de cena (6.342 draws/quadro, 750 texturas admitidas acima da linha da placa em 3 quadros).
+  As classes COPY_DEST do debug layer estao zeradas e a quebra segue: a causa e' outra.
+- O que a run deu de bom: a linha de preparo no mundo (release): ~5.100 tells por quadro em 23 flushes,
+  ~3.500 sem copia e ~1.600-2.100 COPIAS DE VERDADE (30-35 MB por quadro) - o preparo do quadro no escritorio
+  e' 19-26 ms dos 34-38, a GPU espera 0,2-1,8 ms. Limite de CPU. FLUSH_SIFT ja' esta' OFF na C11 (a "peneira
+  duplicada" que suspectei nao existe: o ligado e' FRONT_SIFT).
+
+## H37 - INCONCLUSIVA (run 20261130-130831, diag + debug layer SEM timing/DRED, 300 s): A CAMADA NAO PEGA A QUEBRA
+- Premissa ("sem GPU_TIMING o debug layer fica perto do release") FALSA: 8-13 fps contra 26-29. 4a run com a
+  debug layer sem quebrar. VICTORY_D3D12_DROP (3da8fba2b) funciona: com 538/527/613 fora do info queue
+  apareceram classes enterradas: ID 1351 13.407 (minha barreira enhanced do fonte - volta ao legacy em ef237efba),
+  ID 1001 1x (um descritor nosso reescrito por CopyDescriptorsSimple enquanto uma lista que o ligava estava na
+  fila - corrida do passe do heap, frente para o fork), e os rastreios de vida de objeto (557-599, inofensivos).
+
+## H38 - CONFIRMADA (run 20261130-132848, play release, 64 s): A CAUSA RAIZ DA QUEBRA, LIDA DO RASTRO
+- O minidump da H36 (crash-33764.dmp), lido pela memoria da pilha da thread que o escreveu (victory-list-4,
+  tools\stacks.py): o Close recusado vem do replay do fluxo do titulo - Recording::run -> translate_on ->
+  list::close -> HostList::close. Uma thread so', em ordem: o comando esta' no fluxo.
+- VICTORY_LIST_TAIL=512 (ef237efba): o fail() imprime as ultimas chamadas traduzidas. A lista que falhou:
+  Reset, SetDescriptorHeaps, 9 CopyTextureRegion, grupo de barreiras, mais 9, Close. Em TODAS o destino tem a
+  palavra de tipo em 0..8 (um nivel da cadeia por copia; a fonte, bem formada: tipo 0, niveis 3..11). O fork
+  repassava a palavra como o tipo do D3D12 do PC: 0 e' indice, 1 e' footprint (invalido sobre textura), 2 a 8
+  nao existem - 16 comandos invalidos, e o driver recusa a lista no Close. A debug layer os recusaria na
+  gravacao (0 mensagens de CopyTextureRegion em 4 runs com ela: a lista nao apareceu nessas runs).
+- Conserto 84f8a8559 (typed() em list.rs): a palavra e' tomada como o subrecurso quando ela e' um da textura
+  (a intencao do titulo: a cadeia de 9 niveis); qualquer outra, a copia fica de fora, dita uma vez.
+
+## H39 - ESTAVEL MAS INCONCLUSIVA PARA O CONSERTO (run 20261130-134645, play release, 260 s de mundo)
+- Zero falhas, TEMPO_ESGOTADO_VIVO - e 0 avisos do conserto: a lista malformada nao apareceu (so' em 3 de 8
+  runs do release). Nao prova o conserto; H40 repete com gravacao de tela.
+- LIXAO DE PROCESSO: o titulo roda DENTRO de victory.exe - nao existe processo game_scarlett_master.exe; as
+  gravacoes anteriores falhavam porque a deteccao procurava o processo errado.
+
 ## H33 - CONFIRMADA 20261130 11:25 (run 112331): O COMPOSITOR DE DOIS PLANOS FUNCIONA
 - O conserto df82191dd (#ifdef HDR -> #if HDR): 0 falhas de compilacao (13.674 antes), 0 quebras, escritorio
   24,6 nativo com DLSS+FG na config do bat. Piscadas do escritorio: 9 (o melhor: H26b 11, H25 41, inicio 90).

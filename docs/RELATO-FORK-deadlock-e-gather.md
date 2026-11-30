@@ -99,14 +99,12 @@ bind). Happy to test any candidate on this machine.
 
 Two census runs after the fix in (D). The second (`121128`, 960 s window) also had
 `VICTORY_SUBMIT_SPLIT=1;VICTORY_OFF_LINE=1` on (the split sends; adopted after the first census).
-Splitting the submission into several `ExecuteCommandLists` calls **removed the third class
-entirely** (buffers decay to COMMON between the calls) — worth knowing as a mitigation.
 
 | class | 093046 | 121128 (split on) |
 |---|---|---|
 | root SRV over COPY_DEST | 5,734 | 14,818 |
 | copy source over COPY_DEST | 8,202 | 30,926 |
-| depth-read over SRV | 79,146 | **0 (the split decays between calls)** |
+| depth-read over SRV | 79,146 | 343,453 |
 
 The leaver of the two COPY_DEST classes, found by reading `place.rs` with the census in hand:
 **`place_copy`'s classic path** (`VICTORY_NARROW_BARRIERS` without the place bit) records the
@@ -120,6 +118,57 @@ sides to COMMON, which is why the class only shows without `VICTORY_NARROW_BARRI
 **Our fix** (`place.rs`, our branch `nvidia-rt9`, commit `29456a85e`): the classic path now makes
 the same return the narrow path does — destination COPY_DEST→COMMON and source COPY_SOURCE→COMMON
 (WAR) after the copy, plus the same-buffer case's COPY_SOURCE→COPY_DEST before the write through
-the between buffer, and the same WAR return in `place_source`. A census run validates.
+the between buffer, and the same WAR return in `place_source` and `place_constant`. Census after
+it (run `123518`): root SRV 14,818 → **0**, copy source 30,926 → **0**. The depth-read class
+stays (62,533 in that run): the depth target bound as DSV while tracked in pixel+non-pixel SRV on
+our indirect lists — a separate front, not touched.
 `send.rs`/`upcheck.rs` also return upcheck-held shadows and the pairs' UAV leftovers to COMMON
 (`9416caad0`), which matters when `VICTORY_UPCOPY_CHECK=1`.
+
+One thing worth having for hunts like this: `VICTORY_D3D12_DROP=<id,...>` (diagnostics builds,
+`3da8fba2b`) keeps the named message IDs out of the info queue and raises its limit to 16,000.
+With ID 538 gone two classes that were buried under it show: **ID 1001** (once in 266 s: a
+descriptor bound as STATIC on a list was changed by `CopyDescriptorsSimple` before the list
+finished executing — our heap pass rewriting a slot an in-flight list still binds), and ID 613
+(3×: `DrawInstanced` with the render target format not the pipeline's).
+
+---
+
+## F) ROOT CAUSE of the `Close()` 0x80070057 crash (exact, from a release run)
+
+The crash ("a host command list did not close … a command recorded into it was invalid") came in
+3 of 8 release runs, at 64-133 s of the world, always at a scene transition, and **never in four
+diagnostics runs with the debug layer on** (those run at 8-13 fps against 26-29).
+
+What named it, without the debug layer:
+1. The minidump the failure leaves (`crash-<pid>.dmp`), read through the raw stack of the thread
+   that wrote it: `Recording::run → translated → translate_on → list::close → HostList::close →
+   fail`. The refused list is one a thin worker was translating from the title's stream, in
+   order, on one thread.
+2. `VICTORY_LIST_TAIL=<n>` (our `ef237efba`): the last `n` calls translated on the thread, with
+   up to 12 argument words each, in a per-thread ring; `fail()` prints them.
+
+The refused list, whole: `Reset`, `SetDescriptorHeaps`, **9 × `CopyTextureRegion`**, a barrier
+group, **9 × `CopyTextureRegion`**, `Close`. In every one of the 18 copies the **destination**
+location has, where the type word goes, `0, 1, 2, … 8` — one value per copy, the level of a
+9-level chain — and garbage in the index word (`0xd0000000`, a title address); the **source**
+location is well formed (type 0, subresources 3…11). So the title copies levels 3-11 of one
+texture into levels 0-8 of another, writing the level where the type goes.
+
+`copy_texture_region` passed the title's type word through as the host `D3D12_TEXTURE_COPY_TYPE`:
+`0` is an index, `1` is a placed footprint (invalid on a texture), `2…8` do not exist. Sixteen
+invalid commands in one list; the debug layer would refuse each at its call (which is why the
+runs with it never crashed — and never showed the list), the driver refuses the list at `Close`.
+
+**Our fix** (`list.rs`, commit `84f8a8559`): `typed()` — a texture location whose type word is
+not a type: when the word is a subresource of the texture's it is taken for the index (the
+title's evident intent); any other, the copy is left out and said once. A release run that meets
+the list again is the proof; until then treat it as the cause with the fix in, not as verified.
+
+---
+
+## G) Numbers of the submitting thread, for the record (release, run `124640`, office)
+
+Per frame, in the world: ~5,100 refreshes in 23 flushes, ~3,500 of them copying nothing and
+~1,600-2,100 **real copies** (30-35 MB a frame); preparing 19-26 ms of a 34-38 ms frame; the
+card waited for 0.2-1.8 ms. CPU-bound on the refreshes of buffers the title rewrites every frame.
