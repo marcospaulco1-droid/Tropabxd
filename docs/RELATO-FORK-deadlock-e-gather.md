@@ -92,3 +92,21 @@ does not cover it). `VICTORY_CARD_STEPS=0` removes both the warnings and the cra
 **Suggested fix:** emit the barrier when recording a draw whose root SRV names a buffer whose
 tracked state is COPY_DEST (or when the card-side copy is followed in the same list by an SRV
 bind). Happy to test any candidate on this machine.
+
+---
+
+## E) Debug-layer census after the COMMON-transition fix (diag build, 340 s)
+
+With our COPY_DEST→COMMON transition in place, one debug run (`093046`, 301 s in-world, **no crash
+this time**) still logged **93,221 D3D12 warnings**. Census of the resource states named:
+
+| state | warnings |
+|---|---|
+| 0x400 COPY_DEST | 13,936 (upcheck-held shadows — by their holder's contract) |
+| other classes | ~79,000 (full text in our logs, available) |
+
+The crash did not reproduce in this run (probabilistic; 112-233 s in the four earlier crashes).
+The remaining COPY_DEST population is the one `upcheck::record` holds by contract; the draws that
+bind those buffers as root SRVs while held are still invalid mid-batch. If the holder's contract
+requires COPY_DEST, the draws reading those buffers in the same batch need either the read
+transition after upcheck finishes with them, or their own barrier at bind time.
