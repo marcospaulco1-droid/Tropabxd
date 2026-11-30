@@ -1806,6 +1806,38 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - LIXAO DE PROCESSO: o titulo roda DENTRO de victory.exe - nao existe processo game_scarlett_master.exe; as
   gravacoes anteriores falhavam porque a deteccao procurava o processo errado.
 
+## H40 - ESTAVEL (run 20261130-135303, play release, 261 s de mundo, leave-out de 6 hashes)
+- Zero falhas, mediana 13,7. A lista malformada nao apareceu (3a run seguida sem ela: so' onde os 4 programas
+  do 2900 estao fora?). Gravacao de tela do barco (823 quadros): a margem SO COM TRONCOS SECOS.
+
+## H41 - O JOGO QUEBRA POR OUTRO CAMINHO (run 20261130-135944, ambiente adotado, 227 s de mundo)
+- TITULO_ENCERROU 0xc0000005@+0x2ab96f, lendo tabela[contagem-1] com contagem 0 (o desassembly da instrucao:
+  lea r9d,[rdi-1]; mov bpl,[rbx+r11], rdi=0). O jogo tira um elemento de uma lista VAZIA numa thread de trabalho
+  (pilha: +0xfc0428 +0x54e1fbc +0xfbeaf3 +0x328c0b8 +0x9ad2b6 +0x43c4591 +0x2215eca). 2a ocorrencia hoje (083831,
+  aos 249 s) - as duas no barco, com o leave-out de 2 hashes. Nao e' memoria nossa corrompida: e' estado do jogo
+  (um resultado que deveria existir e veio 0xFFFFFFFF - talvez de um dispatch que deixamos de fora, como o
+  defrag de decalques ou a nevoa de calor). FRENTE ABERTA: testar VICTORY_LEAVE_OUT= vazio; e o DirectStorage
+  do main novo ("a poll of a pending status entry waits a little for it to be written").
+
+## H42 - AS ARVORES VOLTAM COM O AMBIENTE ADOTADO (run 20261130-141628, 261 s de mundo, zero falhas)
+- Mediana 17,4 nativo. A gravacao (1002 quadros) pega o MESMO plano da print do jogador (legenda "Cada iate
+  registra isso no porto"): margem com mangue denso e palmeiras, TEXTURES na fila 180 (na print: 1238).
+  Antes/depois: runs\20261130-141628\arvores-antes-depois.png. CONFIRMADO: as arvores sumiram nas H36-H40 por
+  causa dos 4 programas do #2900 que a H28d deixava de fora e eu repeti.
+
+## H43 - A C12 ENTRA NO MUNDO (run 20261130-150318, nvidiafork10, 138 s, fechada pelo jogador)
+- C12 = main do fork de 30/11 (84bd61e2c: 314 commits que nao tinhamos - HW_RT por DXR, texturas em placa
+  cheia, DirectStorage, fat LTO, mimalloc, range memo) + hotfix final de 29/11 + PRs + nossos consertos, por
+  cherry-pick (32 commits). SEM o PR #3102 do lado do host: o merge inteiro dava 127 blocos de conflito e 52
+  erros de peças do 3102 penduradas no host.rs/watch.rs antigos; o main cobre o mesmo terreno com o conjunto
+  dele. O lado do TRADUTOR do 3102 entrou (889e4953e): e' o que traduz os 195 programas que o main recusa.
+- Warm-up do tradutor novo: 104 s para 25.790 shaders (C11: ~8 min) - o fat LTO acelera o proprio tradutor.
+- No mundo: 0,2 fps, "487 being made", fila de PSOs com pico 994 - BIBLIOTECA FRIA (traducao nova = chave
+  nova), nao e' defeito: regra 18. Zero falhas de GPU, nenhum congelamento nos primeiros quadros (o deadlock
+  do #3102 nao existe aqui). O livro da C11 foi copiado para o cache da C12; o aquecimento offline vem antes
+  da H44. Perfil notado: o launcher novo do fork deixa POOL_SMALL e LEVELS_ON_DEMAND ligados, mas as notas do
+  `victory play` de 28/11 dizem "com eles, arvores piscavam" - a C12 entra com os dois em 0.
+
 ## H33 - CONFIRMADA 20261130 11:25 (run 112331): O COMPOSITOR DE DOIS PLANOS FUNCIONA
 - O conserto df82191dd (#ifdef HDR -> #if HDR): 0 falhas de compilacao (13.674 antes), 0 quebras, escritorio
   24,6 nativo com DLSS+FG na config do bat. Piscadas do escritorio: 9 (o melhor: H26b 11, H25 41, inicio 90).

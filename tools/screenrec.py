@@ -38,14 +38,42 @@ def window_rect(pid):
     return max(found)[1] if found else None
 
 
+def game_pid():
+    """ O processo do jogo: o victory.exe com a janela do jogo na tela (o ti'tulo tem VIctory).
+        O primeiro victory.exe que aparece e' o da pre'-compilac,a~o e sai em segundos (as gravac,o~es de
+        30/11 falharam por ele); o jogo roda dentro de victory.exe, na~o ha' processo do ti'tulo.
+    """
+    found = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def visit(hwnd, _):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, title, 256)
+        if "VIctory" not in title.value:
+            return True
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        if (rect.right - rect.left) * (rect.bottom - rect.top) > 200_000:
+            found.append(owner.value)
+        return True
+
+    user32.EnumWindows(proc(visit), 0)
+    return found[0] if len(set(found)) == 1 else (found[0] if found else 0)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pid", type=int, required=True)
+    ap.add_argument("--pid", type=int, default=0, help="0 (padrao): acha so' o victory.exe com a janela do jogo")
     ap.add_argument("--out", required=True)
     ap.add_argument("--segundos", type=float, default=60)
     ap.add_argument("--fps", type=float, default=15)
     ap.add_argument("--escala", type=float, default=0.5)
     ap.add_argument("--depois", type=float, default=0)
+    ap.add_argument("--espera", type=float, default=150, help="ate' quantos segundos esperar a janela do jogo aparecer")
     ap.add_argument("--afinidade", default="", help="ma'scara hexadecimal das threads lo'gicas do gravador (ex.: 0xC00 = as 2 que o pipeline reserva do jogo)")
     a = ap.parse_args()
     if a.afinidade:
@@ -57,7 +85,12 @@ def main():
     while time.perf_counter() - t0 < a.depois:
         time.sleep(0.5)
     rect = None
-    for _ in range(60):
+    for _ in range(int(a.espera * 2)):
+        if a.pid == 0:
+            a.pid = game_pid()
+            if not a.pid:
+                time.sleep(0.5)
+                continue
         rect = window_rect(a.pid)
         if rect:
             break
