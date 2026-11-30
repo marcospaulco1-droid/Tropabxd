@@ -95,21 +95,31 @@ bind). Happy to test any candidate on this machine.
 
 ---
 
-## E) Debug-layer census after the COMMON-transition fix (diag build, 340 s)
+## E) Debug-layer census and the ROOT CAUSE of the remaining COPY_DEST class (exact)
 
-With our COPY_DEST→COMMON transition in place, one debug run (`093046`, 301 s in-world, **no crash
-this time**) still logged **93,221 D3D12 warnings, three classes**:
+Two census runs after the fix in (D). The second (`121128`, 960 s window) also had
+`VICTORY_SUBMIT_SPLIT=1;VICTORY_OFF_LINE=1` on (the split sends; adopted after the first census).
+Splitting the submission into several `ExecuteCommandLists` calls **removed the third class
+entirely** (buffers decay to COMMON between the calls) — worth knowing as a mitigation.
 
-| class | warnings | where | resource |
-|---|---|---|---|
-| root SRV over COPY_DEST | 5,734 | one title list | 11 small title buffers (0xb0-0x6000: the constants ring and friends), validated at `ExecuteCommandLists` |
-| copy source over COPY_DEST | 8,202 | **our indirect lists** ("victory host list N (debug layer indirect)") | the SAME 11 buffers |
-| depth-read over SRV (0xC0) | 79,146 | our indirect lists, `Draw` | one texture, `texture 2560x1440 f39 flags 0x2` (the depth target), tracked as pixel+non-pixel SRV |
+| class | 093046 | 121128 (split on) |
+|---|---|---|
+| root SRV over COPY_DEST | 5,734 | 14,818 |
+| copy source over COPY_DEST | 8,202 | 30,926 |
+| depth-read over SRV | 79,146 | **0 (the split decays between calls)** |
 
-Classes 1 and 2 are one population: buffers left in COPY_DEST by the sync list of the same
-`ExecuteCommandLists` call. Our second fix (returning upcheck-held shadows and the pairs'
-UAV leftovers to COMMON at the end of `send.rs::record`, plus the same in the `own.is_none()`
-staging path) targets exactly them; a follow-up census run validates.
-Class 3 looks separate: the indirect replay's draws expect the depth target in DEPTH_READ while
-it is tracked in SRV states — possibly the present/monitor read of the depth target leaving it in
-SRV, or the indirect lists never re-transitioning it. Full text of all classes is in our logs.
+The leaver of the two COPY_DEST classes, found by reading `place.rs` with the census in hand:
+**`place_copy`'s classic path** (`VICTORY_NARROW_BARRIERS` without the place bit) records the
+title's own on-card copies into the run lists with **no state transition after them** — the
+destination stays in COPY_DEST (promoted from COMMON by the copy) and the read source in
+COPY_SOURCE. The title's binds in the same list then read the copy through a root SRV, and the
+next placed copies read it as a source — both invalid mid-batch, on the same 11 small buffers
+(the constants ring and friends). The `narrow` path (enhanced barriers) already returns both
+sides to COMMON, which is why the class only shows without `VICTORY_NARROW_BARRIERS`.
+
+**Our fix** (`place.rs`, our branch `nvidia-rt9`, commit `29456a85e`): the classic path now makes
+the same return the narrow path does — destination COPY_DEST→COMMON and source COPY_SOURCE→COMMON
+(WAR) after the copy, plus the same-buffer case's COPY_SOURCE→COPY_DEST before the write through
+the between buffer, and the same WAR return in `place_source`. A census run validates.
+`send.rs`/`upcheck.rs` also return upcheck-held shadows and the pairs' UAV leftovers to COMMON
+(`9416caad0`), which matters when `VICTORY_UPCOPY_CHECK=1`.

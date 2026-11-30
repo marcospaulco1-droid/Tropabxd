@@ -1746,16 +1746,25 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - O GANHO real do split mostrado pelo autor: preparo 54-58 contra 62-63 ms na maquina dele. Aqui o escritorio
   ficou na faixa (o preparo ja estava a 27 com o conjunto). O ganho cresce em cenas de envio pesado.
 
-## H34 - ABERTA 20261130 12:11 (run 20261130-121128, diag 960 s): A 2A CLASSE DO COMANDO INVALIDO VOLTA A COMMON
-- O conserto 9416caad0: as sombras que o upcheck olhou e os pares (dispatch de palavras) voltam a COMMON no
-  fim do sync list (send.rs), e o caminho de reserva own.is_none recebe a mesma volta (host.rs). O COPY_DEST
-  so vale entre as olhadas e as copias de envio, na mesma lista; hashed mantem a transicao de leitura.
-- CENSO QUE MOTIVOU (093046, pos 1o conserto): 93.221 avisos em 3 classes - (1) root SRV sobre COPY_DEST
-  5.734 (11 buffers pequenos do titulo, 0xb0-0x6000: o anel de constantes e vizinhos, no ExecuteCommandLists
-  do queue); (2) fonte de copia sobre COPY_DEST 8.202 (os MESMOS buffers, nas NOSSAS listas indiretas);
-  (3) depth-read sobre SRV 79.146 (a textura de depth 2560x1440 f39, nas listas indiretas) - frente separada.
-- CRITERIO DE ACEITE: as classes (1) e (2) caem a ~0 no censo da run; zero quebras 0x80070057.
-- Se (3) ficar, vira hipotese propria: transicao DEPTH_READ antes dos draws indiretos que usam depth.
+## H34 - REFUTADA COMO CAUSA, PROVEI O VAZADOR (run 20261130-121128, diag 960 s)
+- O conserto 9416caad0 (retidas pelo upcheck + pares + caminho de reserva voltam a COMMON): a classe NAO caiu
+  - root SRV 5.734 -> 14.818 e source buffer 8.202 -> 30.926 (janelas diferentes, mesma taxa). O conserto
+  tocava caminhos que nesta configuracao nem rodam (upcheck OFF; own sempre Some). NAO quebrou tambem.
+- O QUE A RUN PROVOU: com SUBMIT_SPLIT/OFF_LINE (adotados as 10:50, depois da 093046), a classe depth-read
+  (79.146) SOME - os cortes do split decaem os buffers entre os ExecuteCommandLists. O split e protetor.
+- O VAZADOR REAL (lido do place.rs com o censo em maos): o caminho CLASSICO de place_copy (o titulo copia
+  na placa, gravado na lista de run) nao faz transicao de volta - o destino fica em COPY_DEST (promovido da
+  COMMON) e a fonte em COPY_SOURCE; os binds do titulo na mesma lista leem por root SRV e as proximas copias
+  colocadas leem como fonte. O caminho narrow (enhanced barriers) ja devolvia a COMMON - por isso so bate
+  sem VICTORY_NARROW_BARRIERS.
+- H35 aberta com o conserto do place_copy (29456a85e).
+
+## H35 - ABERTA 20261130 13:0x (diag 960 s): O PLACE_COPY CLASSICO VOLTA A COMMON
+- O conserto 29456a85e: place_copy classico devolve destino (COPY_DEST->COMMON) e fonte (COPY_SOURCE->COMMON,
+  WAR) no fim, e o caso fonte==destino ganha o mid (COPY_SOURCE->COPY_DEST antes da escrita via between);
+  place_source devolve o fonte. Espelho do que o caminho narrow ja fazia.
+- CRITERIO DE ACEITE: root SRV (14.818 na 121128) e source buffer (30.926) caem a ~0 na mesma janela de
+  960 s; zero quebras 0x80070057. Se cair, o relato ao fork (secao D/E) fecha com causa raiz completa.
 
 ## H33 - CONFIRMADA 20261130 11:25 (run 112331): O COMPOSITOR DE DOIS PLANOS FUNCIONA
 - O conserto df82191dd (#ifdef HDR -> #if HDR): 0 falhas de compilacao (13.674 antes), 0 quebras, escritorio
