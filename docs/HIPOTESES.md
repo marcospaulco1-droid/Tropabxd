@@ -1531,3 +1531,30 @@ FALTA: aquecimento total da C3 (85 mil, ~35 min) e as runs.
   (victory_loader), o mod ab compilando em release, as mudancas de apu/xma.
 - AMANHA: build de diagnostico (o do fork agora compila, 41adb5516) com -Mode diag + VICTORY_D3D12_DEBUG e pegar a
   pilha do travamento (ou attach de depurador ao processo preso); consertar; revalidar; so entao CBV_ROOT.
+
+## H17 - REFUTADA 20261130 00:49 (run 004327): CBV_ROOT=1 NAO ENTREGA E GLITCHEIA
+- C8 + VICTORY_CBV_ROOT=1 (chave pre-compilada, biblioteca aquecida com 3.090): preparo 36 -> 45 ms, copias
+  14 -> 19, escritorio 23,6 (empata), barco 12,7 (pior); DUPLICACAO visivel na agua (frames 1371-1902 da
+  gravacao; o risco que o #2842 apontava para PORT_CONSTANTS, maquinaria irma). CBV_ROOT descartado; C8
+  (nvidiafork6) estacionada com o conserto do deadlock; C6 segue a base.
+
+## H18 / META DOS 195 - ALCANCADA NO TRADUTOR 20261130 01:02 (C9 = nvidiafork8, commit 699cf82ac)
+- PR #2801 (rastapasta; porta do r4tedx/ryotdev 0d45a59): Translate single-stream triangle geometry shaders.
+  Cherry-pick LIMPO na C6 (1 conflito, resolvido com o TablePlan do nosso #3066). Pre-compilacao:
+  25.985 TRADUZIDOS, 0 RECUSAS (antes: 195); a cobertura passa a contar "vertex, geometry and pixel programs"
+  (14.457). No teste do autor: 195/195 geometry shaders emitem, validam e criam pipelines de hardware.
+- RUN DE VALIDACAO (011530, 260 s viva): os geometry shaders EXECUTAM e a cena do barco mostra mais geometria
+  na agua - imagem completa, nada capado. CUSTO: barco GPU 7,9 -> 70,8 ms (7,8 fps na fase; wave64 de GS em
+  carta de 32 lanes); escritorio 20,9 (GPU 4,4). Preparo igual (36 ms). Trade-off registrado: C6 = 16,4 fps com
+  195 estagios fora; C9 = imagem completa a ~8-21 fps.
+- DLSS: primeira tentativa NAO carregou ("no sl.interposer.dll in that folder") - VICTORY_STREAMLINE_DIR tem de
+  apontar para D:\sdk
+vidia\Streamlineind (as DLLs, nao a pasta mae). SDK da NVIDIA baixado pelo
+  script oficial do fork (get-nvidia-sdks.ps1) para D:\sdk
+vidia (licencas da NVIDIA junto).
+- PROXIMOS: (1) run da C9 com DLSS quality no caminho certo (pedido do jogador); (2) custo do GS: vigiar o PR
+  #2220 (Wave32) do fork - e' a forma de 32 lanes que nossa carta quer; (3) decidir com o jogador: C9 completa
+  como base de imagem vs C6 como base de fps ate o custo do GS cair.
+- NOVO no fork (30/11): issues #3674 (memoria do host cresce 0,5 GB/min -> paradas de paging), #3597 (VRAM
+  estoura apos ~10 min; shadow card copies 2,98 GB) - combinam com nossas dores de sessao longa; #3409 (carro
+  verde solido = os brilhos do #2493).
