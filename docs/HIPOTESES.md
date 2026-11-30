@@ -1707,3 +1707,21 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - LEITURA: o catch-up custa pouco e ajuda o carregamento (a conferencia de QUANTAS texturas chegam antes
   precisa da comparacao de quadros das cutscenes - os 296 quadros de cutscene desta run vs as da C10-1).
   ADOPTAR TEXTURE_CATCHUP=1 no ambiente da nvidiafork9 se a conferencia de cutscene confirmar.
+
+## C11 - DUAS RUNS NATIVAS 20261130 10:20 (095947: 17,1 | 101039: 6,8) - A VARIANCIA DE CENA MANDA
+- As duas runs da C11 zero quebras; escritorio 22,4/14,7 (preparo 27-30 ms nos dois). A mediana geral depende
+  do trecho de cena (a 2a caiu num trecho pesado do barco: 9 amostras de 117 ms). As comparacoes de mediana
+  entre runs so valem fase a fase com draws casados.
+- O ESTADO FINAL DESTE CICLO (30/11 ~10:20):
+  * ARVORE adotada: nvidiafork9 (C11) = C10 + GS completo = 25.985 traduzidos, 0 recusas, com: conserto da
+    linha da VRAM (#1944, 4 commits), conserto da eviccao (#3848, contagem unificada), conserto do deadlock
+    da varredura (nosso, 3 commits), conjunto completo de CPU (8 switches), banda da luz 1,2-2,0, piso 0,25,
+    eviccao de slots 0, catchup 1, spill 1. Ramos nvidia-rt6/7/8/9 publicados no nosso GitHub.
+  * NUMEROS: escritorio 22-27 nativo; mediana 17,1 (melhor) a 6,8 (pesada) conforme a cena; DLSS quality
+    +12 por cento; o perfil do jogador (DLSS Q + FG 2x) apresenta ~25-28.
+  * AS 60 NATIVAS COM RT FULL: exigem o item 5 + o segundo estagio do audit do fork (codigo que ninguem
+    escreveu; o autor esta PRando pedacos medindo +3 por cento numa 5090). A fila: item 5 por mim, a barra
+    do run_deferred (2a classe da quebra), TEXTURE_CATCHUP ja adotado, vigiar os merges do autor.
+  * PARA O JOGADOR: colar o relato docs\RELATO-FORK-deadlock-e-gather.md num issue do fork (secoes A-E:
+    deadlock consertado, raiz do 0x80070057 com o debug layer, pergunta do gather) - a resposta deles pode
+    encurtar semanas.
