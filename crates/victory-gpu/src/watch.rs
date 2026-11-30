@@ -1192,8 +1192,12 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     }
     let _held = Askings::hold_or_all(merged(runs.iter().map(|&(.., first, last)| (first, last)).collect()));
     let (mut asked, mut written) = (Vec::new(), Vec::new());
-    for &(i, k, ..) in &runs {
-        ask_run_all(&pieces[i..k], &mut asked, &mut written);
+    // `VICTORY_SUBMIT_PARALLEL=<n>`: the runs asked on n threads at once.
+    let threads = crate::land::submit_parallel();
+    if threads < 2 || !ask_runs_split(&pieces, &runs, threads, &mut asked, &mut written) {
+        for &(i, k, ..) in &runs {
+            ask_run_all(&pieces[i..k], &mut asked, &mut written);
+        }
     }
     let ahead = merged(asked);
     note_hot(&written);
@@ -1352,24 +1356,12 @@ fn ask_rest(ranges: &[(usize, usize)]) {
     // to ask about a range not held.)
     let mut written = Vec::new();
     let mut added = Vec::new();
-    for (first, last) in alone {
-        if let Some(pages) = kernel_written(first, last) {
-            written.extend(pages);
-            added.push((first, last));
-            continue;
-        }
-        // Pieces are sorted by start and the merged groups are disjoint.
-        // Within this group, an earlier successful probe covers a piece
-        // exactly when its end reaches the end of that piece.
-        let begin = pieces.partition_point(|&(a, _)| a < first);
-        let end = begin + pieces[begin..].partition_point(|&(a, _)| a < last);
-        let mut covered_to = first;
-        for &(a, b) in &pieces[begin..end] {
-            if covered_to < b && let Some(pages) = kernel_written(a, b) {
-                written.extend(pages);
-                added.push((a, b));
-                covered_to = b;
-            }
+    // `VICTORY_SUBMIT_PARALLEL=<n>`: the groups (disjoint) asked on n
+    // threads at once, each as it is asked here.
+    let threads = crate::land::submit_parallel();
+    if threads < 2 || !ask_alone_split(&pieces, &alone, &mut written, &mut added) {
+        for &(first, last) in &alone {
+            ask_alone(&pieces, first, last, &mut written, &mut added);
         }
     }
     if !added.is_empty() {
@@ -1494,6 +1486,196 @@ fn ask_run_all(pieces: &[(usize, usize)], asked: &mut Vec<(usize, usize)>, writt
     let (a, b) = pieces.split_at(pieces.len() / 2);
     ask_run_all(a, asked, written);
     ask_run_all(b, asked, written);
+}
+
+/// [`ask_rest`]'s asking of one group `[first, last)` of `pieces` (sorted,
+/// the groups merged and disjoint): the group at once; if refused, its
+/// pieces one by one, those an earlier answered piece reaches past left out.
+fn ask_alone(
+    pieces: &[(usize, usize)],
+    first: usize,
+    last: usize,
+    written: &mut Vec<(usize, u16)>,
+    added: &mut Vec<(usize, usize)>,
+) {
+    if let Some(pages) = kernel_written(first, last) {
+        written.extend(pages);
+        added.push((first, last));
+        return;
+    }
+    // Pieces are sorted by start and the merged groups are disjoint.
+    // Within this group, an earlier successful probe covers a piece
+    // exactly when its end reaches the end of that piece.
+    let begin = pieces.partition_point(|&(a, _)| a < first);
+    let end = begin + pieces[begin..].partition_point(|&(a, _)| a < last);
+    let mut covered_to = first;
+    for &(a, b) in &pieces[begin..end] {
+        if covered_to < b && let Some(pages) = kernel_written(a, b) {
+            written.extend(pages);
+            added.push((a, b));
+            covered_to = b;
+        }
+    }
+}
+
+/// The fewest pages (16 MiB) a part of a run asked on a thread of its own
+/// covers ([`split_runs`]): below that a kernel call costs more than the
+/// walk it saves.
+const SPLIT_LEAST: usize = (16 << 20) / PAGE;
+
+/// Since the last frame line, with [`crate::land::submit_parallel`]: askings
+/// spread over threads, the kernel askings (parts and groups) in them, and
+/// the nanoseconds the asking thread waited for them.
+static SPLIT_ASKS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn split_told(parts: usize, began: std::time::Instant) {
+    use std::sync::atomic::Ordering::Relaxed;
+    SPLIT_ASKS[0].fetch_add(1, Relaxed);
+    SPLIT_ASKS[1].fetch_add(parts as u64, Relaxed);
+    SPLIT_ASKS[2].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
+}
+
+/// The frame line of [`SPLIT_ASKS`] (taken): nothing if nothing was spread.
+pub(crate) fn split_line(frames: f64) {
+    let [asks, parts, ns] = [0, 1, 2].map(|i| SPLIT_ASKS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
+    if asks == 0 {
+        return;
+    }
+    tracing::info!(
+        "write watch asked on several threads per frame (VICTORY_SUBMIT_PARALLEL={}): {:.1} askings in {:.1} parts, {:.2} ms \
+         waited for them",
+        crate::land::submit_parallel(),
+        asks as f64 / frames,
+        parts as f64 / frames,
+        ns as f64 / 1e6 / frames
+    );
+}
+
+/// The runs of [`ask_once`] (`runs` of sorted `pieces`) cut for `threads`
+/// threads, in address order: parts of pieces, disjoint, each asked by one
+/// [`ask_run_all`]. A run longer than a thread's share (at least
+/// [`SPLIT_LEAST`] pages) is cut where one piece ends and the next begins
+/// (the pages between them are not asked about: what is written there is
+/// found by the next asking that covers them, as for any page no run
+/// covers); a piece longer than a share is cut into parts of a share, each
+/// asked on its own. The pages of a piece that an earlier piece covers are
+/// left to that one, so no page is in two parts; every other page of every
+/// piece is in exactly one.
+fn split_runs(pieces: &[(usize, usize)], runs: &[(usize, usize, usize, usize)], threads: usize) -> Vec<Vec<(usize, usize)>> {
+    let total: usize = runs.iter().map(|&(.., first, last)| last - first).sum();
+    let most = total.div_ceil(threads.max(1) * 2).max(SPLIT_LEAST);
+    let mut parts: Vec<Vec<(usize, usize)>> = Vec::new();
+    // Past the last page put in a part (pieces are sorted by first page).
+    let mut reach = 0usize;
+    for &(i, k, ..) in runs {
+        let mut part: Vec<(usize, usize)> = Vec::new();
+        for &(a, b) in &pieces[i..k] {
+            let a = a.max(reach);
+            if a >= b {
+                continue;
+            }
+            reach = b;
+            if b - a > most {
+                // A long piece: parts of its own.
+                if !part.is_empty() {
+                    parts.push(std::mem::take(&mut part));
+                }
+                let mut at = a;
+                while at < b {
+                    let to = (at + most).min(b);
+                    parts.push(vec![(at, to)]);
+                    at = to;
+                }
+                continue;
+            }
+            if let Some(&(first, _)) = part.first()
+                && b - first > most
+            {
+                parts.push(std::mem::take(&mut part));
+            }
+            part.push((a, b));
+        }
+        if !part.is_empty() {
+            parts.push(part);
+        }
+    }
+    parts
+}
+
+/// [`ask_once`]'s runs asked on `threads` threads (`VICTORY_SUBMIT_PARALLEL`):
+/// the parts of [`split_runs`] are asked at the same time, the longest
+/// begun first, each by one thread, and their answers joined in address
+/// order, as one thread asking them one after the other would give them.
+/// The caller holds the pages; parts are disjoint, so no two threads ask
+/// about the same page. False, with nothing asked, if there is only one part.
+///
+/// The kernel's asking with reset is not serialized across threads: in a
+/// micro-benchmark of 4 GiB in 16 write-watched reservations (`GetWriteWatch`
+/// with reset), one sweep took 3.8 ms on one thread and 2.2 ms on eight;
+/// with 6 other threads of the process busy (as a title's are), 8.6 ms
+/// against 2.5 (x3.4).
+fn ask_runs_split(
+    pieces: &[(usize, usize)],
+    runs: &[(usize, usize, usize, usize)],
+    threads: usize,
+    asked: &mut Vec<(usize, usize)>,
+    written: &mut Vec<(usize, u16)>,
+) -> bool {
+    let parts = split_runs(pieces, runs, threads);
+    if parts.len() < 2 {
+        return false;
+    }
+    let began = std::time::Instant::now();
+    let span = |p: &Vec<(usize, usize)>| p.last().map_or(0, |l| l.1) - p.first().map_or(0, |f| f.0);
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(span(&parts[i])));
+    type Answer = (Vec<(usize, usize)>, Vec<(usize, u16)>);
+    let answers: Vec<Mutex<Answer>> = (0..parts.len()).map(|_| Mutex::new((Vec::new(), Vec::new()))).collect();
+    crate::land::each_split(parts.len(), &|n| {
+        let i = order[n];
+        let _asking = crate::timeline::span("asking: a part on another thread");
+        let (mut a, mut w) = (Vec::new(), Vec::new());
+        ask_run_all(&parts[i], &mut a, &mut w);
+        *answers[i].lock().unwrap_or_else(|e| e.into_inner()) = (a, w);
+    });
+    for answer in answers {
+        let (a, w) = answer.into_inner().unwrap_or_else(|e| e.into_inner());
+        asked.extend(a);
+        written.extend(w);
+    }
+    split_told(parts.len(), began);
+    true
+}
+
+/// [`ask_rest`]'s groups `alone` (merged, disjoint) asked on the threads
+/// of [`crate::land::each_split`] at once, each by [`ask_alone`] as one
+/// thread would ask it, the answers joined in the groups' order. False, with
+/// nothing asked, if there are fewer than two groups.
+fn ask_alone_split(
+    pieces: &[(usize, usize)],
+    alone: &[(usize, usize)],
+    written: &mut Vec<(usize, u16)>,
+    added: &mut Vec<(usize, usize)>,
+) -> bool {
+    if alone.len() < 2 {
+        return false;
+    }
+    let began = std::time::Instant::now();
+    type Answer = (Vec<(usize, u16)>, Vec<(usize, usize)>);
+    let answers: Vec<Mutex<Answer>> = (0..alone.len()).map(|_| Mutex::new((Vec::new(), Vec::new()))).collect();
+    crate::land::each_split(alone.len(), &|i| {
+        let _asking = crate::timeline::span("asking: a group on another thread");
+        let (mut w, mut a) = (Vec::new(), Vec::new());
+        ask_alone(pieces, alone[i].0, alone[i].1, &mut w, &mut a);
+        *answers[i].lock().unwrap_or_else(|e| e.into_inner()) = (w, a);
+    });
+    for answer in answers {
+        let (w, a) = answer.into_inner().unwrap_or_else(|e| e.into_inner());
+        written.extend(w);
+        added.extend(a);
+    }
+    split_told(alone.len(), began);
+    true
 }
 
 /// Whether `[first, last)` lies inside a sorted, non-touching `ahead` slice.
@@ -7532,5 +7714,151 @@ mod blocks_all_tests {
         }
         assert!(Blocks::new().all(5, 5));
         assert!(!Blocks::new().all(5, 6));
+    }
+}
+
+/// `VICTORY_SUBMIT_PARALLEL`: a submission's askings spread over threads.
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    const MEM_WRITE_WATCH: u32 = 0x20_0000;
+
+    /// A fresh write-watched reservation of `pages` pages, every page made
+    /// resident and the kernel's bits reset: (first page, past the last).
+    fn watched(pages: usize) -> (usize, usize) {
+        // SAFETY: a fresh allocation of ours, freed by `free`.
+        let p = unsafe { VirtualAlloc(std::ptr::null(), pages * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) } as usize;
+        assert_ne!(p, 0);
+        for page in 0..pages {
+            // SAFETY: committed pages of ours.
+            unsafe { ((p + page * PAGE) as *mut u8).write(1) };
+        }
+        let r = (p / PAGE, p / PAGE + pages);
+        assert!(kernel_written(r.0, r.1).is_some());
+        r
+    }
+
+    fn free(r: (usize, usize)) {
+        // SAFETY: our allocation.
+        unsafe { VirtualFree((r.0 * PAGE) as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// Writes 4 KiB part `part` of `page`.
+    fn write(page: usize, part: usize) {
+        // SAFETY: a committed page of a reservation of ours.
+        unsafe { ((page * PAGE + part * KERNEL_PAGE + 8) as *mut u8).write(2) };
+    }
+
+    /// The parts are disjoint, in address order, cover every page of the
+    /// pieces once (overlapping pieces included), and none is longer than a
+    /// thread's share.
+    #[test]
+    fn parts_are_disjoint_and_cover_every_page_once() {
+        // Many small pieces with gaps, two overlapping and one inside
+        // another; then a piece far longer than a share.
+        let mut pieces: Vec<(usize, usize)> = (0..40).map(|i| (1000 + i * 30, 1000 + i * 30 + 20)).collect();
+        pieces.push((1005, 1060));
+        pieces.push((1031, 1035));
+        pieces.sort_unstable();
+        let small = pieces.len();
+        pieces.push((100_000, 100_000 + 5 * SPLIT_LEAST));
+        pieces.push((100_000 + 7, 100_000 + 9));
+        let runs = vec![(0, small, 1000, pieces[small - 1].1), (small, small + 2, 100_000, 100_000 + 5 * SPLIT_LEAST)];
+        let threads = 4;
+        let parts = split_runs(&pieces, &runs, threads);
+        assert!(parts.len() >= threads, "{} parts", parts.len());
+        let total: usize = runs.iter().map(|r| r.3 - r.2).sum();
+        let most = total.div_ceil(threads * 2).max(SPLIT_LEAST);
+        let flat: Vec<(usize, usize)> = parts.iter().flatten().copied().collect();
+        assert!(flat.windows(2).all(|w| w[0].1 <= w[1].0), "not disjoint and in order: {flat:?}");
+        for part in &parts {
+            let span = part.last().unwrap().1 - part[0].0;
+            assert!(span <= most, "a part of {span} pages, a share is {most}");
+        }
+        let seen: Vec<usize> = flat.iter().flat_map(|&(a, b)| a..b).collect();
+        let want: Vec<usize> = merged(pieces.clone()).iter().flat_map(|&(a, b)| a..b).collect();
+        assert_eq!(seen, want);
+        // One short run: a single part, left to the asking thread.
+        assert_eq!(split_runs(&[(5, 9)], &[(0, 1, 5, 9)], threads).len(), 1);
+    }
+
+    /// Asked on several threads, the runs find every page written and ask
+    /// about every page of the pieces, as one thread asking them finds.
+    #[test]
+    fn runs_asked_on_threads_find_what_one_thread_finds() {
+        // Two reservations of 48 MiB: three parts each.
+        let pages = 3 * SPLIT_LEAST;
+        let mut r = [watched(pages), watched(pages)];
+        r.sort_unstable();
+        let [a, b] = r;
+        let wrote: Vec<(usize, u16)> = vec![
+            (a.0, 1),
+            (a.0 + 7, 1 << 3),
+            (a.0 + SPLIT_LEAST + 1, 1),
+            (a.1 - 1, 1 << 15),
+            (b.0 + 2, 1 << 1),
+            (b.0 + 2 * SPLIT_LEAST + 5, 1),
+            (b.1 - 3, 1),
+        ];
+        let (pieces, runs) = (vec![a, b], vec![(0, 1, a.0, a.1), (1, 2, b.0, b.1)]);
+        assert_eq!(split_runs(&pieces, &runs, 4).len(), 6);
+        for &(page, parts) in &wrote {
+            write(page, parts.trailing_zeros() as usize);
+        }
+        let (mut asked, mut found) = (Vec::new(), Vec::new());
+        assert!(ask_runs_split(&pieces, &runs, 4, &mut asked, &mut found));
+        assert_eq!(found, wrote, "joined in address order");
+        assert_eq!(merged(asked), merged(vec![a, b]));
+        // Asked again, nothing is new.
+        let (mut again, mut none) = (Vec::new(), Vec::new());
+        assert!(ask_runs_split(&pieces, &runs, 4, &mut again, &mut none));
+        assert!(none.is_empty(), "{none:?}");
+        // One thread asking finds the same.
+        for &(page, parts) in &wrote {
+            write(page, parts.trailing_zeros() as usize);
+        }
+        let (mut one_asked, mut one_found) = (Vec::new(), Vec::new());
+        for &(i, k, ..) in &runs {
+            ask_run_all(&pieces[i..k], &mut one_asked, &mut one_found);
+        }
+        assert_eq!(one_found, wrote);
+        free(a);
+        free(b);
+    }
+
+    /// The rest of a submission's ranges on threads: each group asked as
+    /// one thread asks it (a refused group by its pieces), joined in order.
+    #[test]
+    fn groups_asked_on_threads_as_one_thread_asks_them() {
+        let mut r = [watched(4), watched(4), watched(4)];
+        r.sort_unstable();
+        let [x, y, z] = r;
+        let pieces = [x, y, z];
+        // A group over y and z: two reservations, refused, so asked by its
+        // pieces.
+        let alone = [x, (y.0, z.1)];
+        let wrote = [(x.0 + 1, 0), (y.0, 2), (z.0 + 3, 1)];
+        let want: Vec<(usize, u16)> = wrote.iter().map(|&(p, part)| (p, 1u16 << part)).collect();
+        for &(p, part) in &wrote {
+            write(p, part);
+        }
+        let (mut found, mut added) = (Vec::new(), Vec::new());
+        assert!(ask_alone_split(&pieces, &alone, &mut found, &mut added));
+        assert_eq!(added, [x, y, z]);
+        assert_eq!(found, want);
+        for &(p, part) in &wrote {
+            write(p, part);
+        }
+        let (mut one_found, mut one_added) = (Vec::new(), Vec::new());
+        for &(first, last) in &alone {
+            ask_alone(&pieces, first, last, &mut one_found, &mut one_added);
+        }
+        assert_eq!((one_found, one_added), (found, added));
+        // One group: left to the caller.
+        assert!(!ask_alone_split(&pieces, &[x], &mut Vec::new(), &mut Vec::new()));
+        for r in [x, y, z] {
+            free(r);
+        }
     }
 }

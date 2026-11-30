@@ -2902,7 +2902,15 @@ fn wide_threads() -> usize {
         tracing::info!(n, "threads kept for refreshes on several threads (VICTORY_WIDE_THREADS)");
         Some(n)
     });
-    asked.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get() * 3 / 8).clamp(2, 8))
+    asked.unwrap_or_else(|| {
+        let kept = std::thread::available_parallelism().map_or(4, |n| n.get() * 3 / 8).clamp(2, 8);
+        // `VICTORY_SUBMIT_PARALLEL=<n>`: the refreshes on n threads at least,
+        // the submitting one among them.
+        match crate::land::submit_parallel() {
+            0 => kept,
+            n => kept.max((n - 1).clamp(2, 15)),
+        }
+    })
 }
 
 fn run_scoped_helper(workers: &Workers, work: ScopedWork, len: usize, grain: usize, chunks: usize) {
