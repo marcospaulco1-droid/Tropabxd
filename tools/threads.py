@@ -76,16 +76,18 @@ def main():
         rows.append(line)
         time.sleep(a.cada)
     span = time.time() - start
-    # por nome: fios com o mesmo nome se juntam (o tempo de cada um e' sobre a vida dele)
+    # por nome: fios com o mesmo nome se juntam. A media e' o tempo de CPU de todos eles dividido pela RUN inteira -
+    # dividido pela vida de cada fio, um fio curto (a varredura de memoria nasce e mora a cada 5 s) parecia um
+    # nucleo inteiro (30/11: "victory-process-memory 128%" numa run em que ele ficou em ~0,2 fio).
     by_name = {}
     for tid, t in total.items():
         n = names[tid] or "(sem nome: fios do titulo ou da runtime)"
-        life = max(1.0, last[tid] - first[tid])
         s = by_name.setdefault(n, [0.0, 0, 0.0])
-        s[0] += t / life * 100
+        s[0] += t
         s[1] += 1
-        s[2] = max(s[2], t / life * 100)
-    out = []
+        s[2] = max(s[2], t / max(1.0, last[tid] - first[tid]) * 100)
+    for n, s in by_name.items():
+        s[0] = s[0] / span * 100
     out.append(f"processo {a.pid} ({p.name()}), {span:.0f} s, {ncpu} fios logicos; tempos em % de UM fio logico")
     out.append(f"  soma de todos os fios: {sum(v[0] for v in by_name.values()):6.1f}%  (= {sum(v[0] for v in by_name.values()) / ncpu:5.1f}% do PC)")
     out.append(f"  {'nome do fio (do nosso) ou grupo':58s} {'fios':>4s} {'media':>7s} {'max 1':>6s}")

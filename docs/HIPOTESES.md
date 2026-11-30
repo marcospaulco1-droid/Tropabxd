@@ -2038,19 +2038,72 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   (0 arquivos) e VICTORY_NATIVE_1440P so' corrige o viewport do frontend (draw.rs). "present 1440p: False" em
   toda run. O que se mede aqui e' o modo 4K do titulo (reescalado pelo proprio jogo) numa janela de 1080p.
 
-## A PAREDE HOJE (C12 final, H54; medianas por quadro) E O CAMINHO PARA 60
-  quadro 54,9 ms = preparo 25,5 (relogio de escrita 4, passos das listas ~15 dos quais refreshes 8-10,
-  envio 5) + espera de GPU 5,2 + copia de volta 9,2 (em thread do lado) + resto ~13 (o proprio jogo)
-  Para 60 fps (16,7 ms) cada termo teria de cair 3-3,5x: nao e troca de switch - e' o item 6 da auditoria
-  do fork (bit de sujeira por copia no lugar dos ~6 mil tells por quadro) e o tempo do proprio titulo.
-  Alavancas seguintes, por ordem de retorno esperado:
-  (1) refreshes (8-10 ms): menos tells (item 6) ou custo por tell;
-  (2) relogio de escrita (4 ms): ja com os 64 frames de recusa (REFUSED_KEEP);
-  (3) texturas esperando sala (~2,5 mil): a contabilidade das "copias na placa de buffers do titulo"
-      (4,3 GB, que o teto CARD_BUFFERS_MB nao move - H52) e a fragmentacao do pool (0,6-1,0 GB livres
-      nos blocos);
-  (4) copia de volta (9 ms): ja seletiva (WC_NO_BACK_HW).
+## H59 - RUN LONGA (600 s) NA CONFIGURACAO DA H57 (run 20261130-185628, zero falhas, 562 s de mundo)
+- Mediana 16,6 em 106 amostras (min 0,3; max 27,3); 9 shaders traduzidos em jogo; fila de PSOs pico 2. O jogador
+  viu a run e relatou: "texturas sumindo e voltando" e "hora que fps chega a quase 0" (valem como captura, regra 29c).
+- FPS POR MINUTO (toolspsminutes.py; amostras com 1.500+ draws): 18,1 / 17,1 / 17,6 / 17,9 / 17,1 nos minutos
+  1-5 (placa 38-44 ms, 2,9-4,3 mil draws); 12,2 / 15,3 / 14,9 / 7,8 / 15,4 nos minutos 6-10 (placa 51-102 ms,
+  5,4-7,4 mil draws). LIMPAS (sem espera por pipeline, fps >= 10): 82 de 96 amostras, 16,9 fps, quadro 60,9,
+  preparo 36,4, placa 45,4. HIPOTESE DA H59 REFUTADA para fps: o fps NAO sobe quando os fios de fundo do driver
+  calam (zeram entre os segundos 200 e 240 e voltam a 30-60% quando pipelines novas sao feitas) - a cena engorda.
+  Os 19-20 do dia sao a ABERTURA (barco/mar); o resto do prologo e' mais pesado na placa.
+- AS QUEDAS A ~0 FPS SAO ESPERAS POR PIPELINES FEITAS EM JOGO: 29 eventos (compute e "passe da tela"), 64,0 s no
+  total em 562 s (11% do tempo parado); make_ms_each 723-3.092 ms; amostras de 0,3 fps = quadros de 3-3,8 s.
+  A biblioteca salvou made=117 (bytes=363 MB; load_ms_each=9). H60 repete a run com o livro aquecido.
+- TEXTURAS ESPERANDO SALA ao longo da run: 24.659 no boot, 3,3-7,8 mil nos minutos 1-8, 5,4-9,4 mil nos ultimos
+  (cena pesada) - sobe e desce, nao e' vazamento; e' a placa cheia: 14.412 MB em uso de um orcamento de 14.952
+  (texturas do titulo 2,3 GB em blocos de 3,1 GB com 0,7 GB livres; texturas que o host renderiza 3,0 GB; copias
+  de buffers do titulo 3,9 GB; mais o RT: ~1,2 GB de BLAS). O pool recicla texturas ainda em uso: somem e voltam.
+- FIOS (tools	hreads.py): a primeira versao do resumo dividia o tempo pela VIDA de cada fio, e um fio curto
+  parecia um nucleo inteiro ("victory-process-memory 128%") - era artefato; corrigido para dividir pela run.
+  A varredura de memoria do log (procmem, a cada 5 s) custa ~0,14 fio (112 varreduras de 0,2-3,2 s);
+  VICTORY_PROCESS_MEMORY=0 a desliga - ganho pequeno. Os fios longos nao mudam com a correcao: victory-submit
+  38-42%; os seis victory-list 27-35% cada (1,8-1,9 fio somados); os quatro "D3D Background Thread" somados
+  0,69 fio na H57 e 0,41 na H59, com pico de 173% aos 40 s e zero entre os segundos 200 e 240.
 
+## H60 - REPETICAO DA RUN LONGA COM O LIVRO AQUECIDO (run 20261130-191004, zero falhas, 566 s de mundo)
+- Mediana 15,9 em 107 amostras (min 0,2; max 26,3); 1 shader traduzido em jogo; fila de PSOs pico 1.
+- O LIVRO FUNCIONOU ONDE A H59 JA TINHA IDO: nenhuma espera por pipeline nos minutos 1-7. O jogo andou mais
+  longe de novo (8-9,9 mil draws no fim) e a parte nova ainda nao estava no livro: 18 esperas, 42,0 s, TODAS
+  entre os minutos 8 e 10 (H59: 29 esperas, 64,0 s). Cada run longa acrescenta um trecho ao livro; o criterio
+  "< 10 eventos e 10 s" nao foi cumprido porque a cena e' nova a cada run (o progresso nao e' deterministico).
+- FPS POR MINUTO: 17,5 / 16,7 / 18,9 / 18,6 / 17,0 (minutos 1-5; placa 42-48 ms; 3-5,3 mil draws) | 15,3 / 14,3
+  (6-7; placa 50-57; 4,7-6,7 mil) | 10,7 / 10,2 / 3,8 (8-10; placa 59-95 ms; 6,3-8,8 mil; limpos 13,5 / 12,5 /
+  10,4). LIMPAS: 89 de 102 amostras, 16,5 fps, quadro 62,5, preparo 36,2, placa 46,8 - a H59 fez 16,9 / 60,9 /
+  36,4 / 45,4: dentro de 1 fps (criterio cumprido). A cena pesada e' limitada pela placa: 10-13 fps limpos.
+- PLACA NO LIMITE: 14.569 MB em uso de um orcamento de 14.774 (98,6%); texturas do titulo 2,5 GB em blocos de
+  3,1 GB (546 MB livres); texturas que o host renderiza 3,1 GB; copias de buffers do titulo 3,8 GB; 4,8-7,1 mil
+  texturas esperando sala na segunda metade; 7,3 GB de memoria do PC compartilhada com a placa em uso.
+- WARNs do mundo: 115 "HERO LEAD: a placed texture view lies in the memory of a texture the host copied into";
+  102 "a texture picked by index changed after its upload with nothing to tell of it: uploaded again" - o relogio
+  do PR #4161 (C13) pegando textura que o titulo reescreveu: e' o "sombrear e voltar" visto de perto, agora
+  corrigindo em vez de ficar errada.
+
+## A PAREDE HOJE (C13, H57-H60; medianas por quadro) E O CAMINHO PARA 60
+  ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
+  nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
+  40-44 ms por quadro em ~225 listas, 95% ocupada. 19,1-19,6 fps (H56/H57). A C12 fazia 17,9-18,8; a C11 17,5.
+  CENAS PESADAS (minutos 6-10 da run longa H59; 5,4-7,4 mil draws): a placa faz 52-102 ms por quadro; 13-17
+  fps limpos. Limitados pela PLACA.
+  TEMPO DE CPU por quadro de 51 ms: ~390 ms - titulo ~140; camada ~250 (traducao das listas ~100 em seis fios;
+  D3D Background ~36 no inicio e 0 depois; submit ~22; relay + late-wait + wide + send + heap-sync + aside ~38;
+  outros fios ~37).
+  PLACA por pipeline (H58): 1.370 ligacoes por quadro; 57% do tempo em ~1.300 ligacoes de ~20 us.
+  Para 60 fps (16,7 ms) a placa teria de ficar 3-6x mais rapida e a camada 5x mais barata. O fork (9950X3D +
+  5080) mede a mesma estrutura ("the card: about 41 ms busy, the next wall"; 13,7-14,5 fps em 1440p nativo
+  em cenas de 5.000 draws) e ve "two frames in flight end to end" como a unica alavanca plausivel - para 15 fps.
+  Alavancas REAIS nesta maquina, por retorno medido ou esperado:
+  (1) C13 com os tres padroes do #4138 desligados: +1 fps, MEDIDO (H56/H57; JOGAR-C13.bat);
+  (2) livro de pipelines aquecido: tira as paradas de 0,7-3 s (64 s por 10 min na primeira visita a uma cena;
+      117 pipelines entraram no livro com a H59) - H60 mede;
+  (3) CPU fora do jogo (Chrome): fechar a aba pesada antes de jogar - decisao do jogador; 24-44% do PC em toda
+      run do dia;
+  (4) VICTORY_D3D12_BACKGROUND=0: o driver recompilando shaders ao fundo (0,4-0,7 fio; pico de 1,7) - H61;
+  (5) texturas esperando sala (5-9 mil; 14,4 de 15 GB; somem e voltam): sem alavanca medida - o teto das copias
+      nao e' (H52); a proxima e' a contabilidade das "texturas que o host renderiza" (3,0 GB) e do RT (1,2 GB);
+  (6) VICTORY_WAIT_SPIN=500 e um nucleo so' para o fio que submete (o fork mediu 20,2-20.5 contra 19,6 num
+      laptop de 8 nucleos com os dois; o carve do fork desiste quando o processo nasce com mascara de afinidade,
+      como o pipeline lanca) - a medir.
 
 ## PERGUNTA DO JOGADOR (30/11 16:20): "em algum PR resolveu carregar texturas antes?"
 - SHADERS/PIPELINES: o mecanismo existe (victory warm / preload, PIPELINE_BOOK); aquecemos a lista da abertura
