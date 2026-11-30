@@ -1735,3 +1735,13 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   tem de repartir. O ganho grande exige o item 6.
 - O resumo fica (nao custa; a arquitetura do item 6 o usa). A frente continua: o item 6 (envio em thread
   propria) e o autor esta nela agora (#3854: SUBMIT_SPLIT por padrao sob o mestre; portar quando mesclar).
+
+## H31 - CONFIRMADA 20261130 10:45 (run 104032): A SEGUNDA ETAPA ESTAVEL COM A CORRIDA CONSERTADA
+- C11 + o conserto da corrida do split (58d2674da: os befores olhados uma vez, PR #3881/Biskwit) + SUBMIT_SPLIT=1
+  + OFF_LINE=1: 261 s NO MUNDO, ZERO 0x80070057 (a H24 sem o conserto quebrava aos 115 s - a corrida era a
+  causa). Escritorio 24,6 (dentro da faixa 22-27), barco 10,4 (cena variante, 3.590 draws). O envio confirmado
+  em thread propria ("submissions are sent by a thread of their own").
+- ADOPTADO no ambiente da nvidiafork9: VICTORY_SUBMIT_SPLIT=1 e VICTORY_OFF_LINE=1 (o padrao do foxhound v0.8.2
+  e do #3809 do autor). ASK_FIRST fica fora (o autor do #3854 tb descartou).
+- O GANHO real do split mostrado pelo autor: preparo 54-58 contra 62-63 ms na maquina dele. Aqui o escritorio
+  ficou na faixa (o preparo ja estava a 27 com o conjunto). O ganho cresce em cenas de envio pesado.
