@@ -11,8 +11,10 @@
     piscando em 154, ~2.350 texturas esperando no fim; C12 + RT por hardware + WC_NO_BACK_HW 17,1, 1 em 146,
     3.353 esperando. Regra 29: comparar com a arvore anterior no mesmo plano, nao so o numero.
 """
+import csv
 import os
 import re
+import statistics as st
 import subprocess
 import sys
 
@@ -57,6 +59,19 @@ def check(run):
     m = re.search(r"(\d+) hash passes over (\d+) pieces.*?(\d+) compare passes; ([\d.]+) MB declared written in write-combined", w)
     if m:
         print(f"copia de volta: {m.group(1)} passes de hash sobre {m.group(2)} pedacos, {m.group(3)} de comparacao; {m.group(4)} MB write-combined deixados na placa")
+    # o CPU do PC menos o do jogo: em 30/11 deu 24-44% em toda run (o processo de GPU do Chrome do jogador, sozinho,
+    # mediu 45% com o jogo fechado) e o jogo roda em prioridade baixa - comparar so' runs com esta carga parecida
+    try:
+        sys_rows = list(csv.DictReader(open(os.path.join(WS, "runs", run, "sys.csv"), encoding="utf-8-sig")))[20:]
+        live = [r for r in sys_rows if r["cpu_victory"] not in ("", "0.0") and float(r["vram_mib"]) > 8000]
+        if live:
+            tot = [float(r["cpu_total"]) for r in live]
+            vic = [float(r["cpu_victory"]) for r in live]
+            other = st.median([a - b for a, b in zip(tot, vic)])
+            print(f"CPU do PC: total {st.median(tot):.0f}% | jogo {st.median(vic):.0f}% | FORA DO JOGO {other:.0f}%"
+                  + ("  <-- CARGA EXTERNA ALTA (Chrome? apps?): o fps desta run nao compara com uma run limpa" if other > 30 else ""))
+    except OSError:
+        pass
     rec = os.path.join(WS, "runs", run, "screenrec")
     if os.path.isdir(rec) and any(f.startswith("frame-") for f in os.listdir(rec)):
         out = subprocess.run([sys.executable, os.path.join(WS, "tools", "flicker.py"), run, "--pasta", rec], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout

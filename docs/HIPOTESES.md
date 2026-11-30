@@ -2020,6 +2020,24 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - A PLACA e' o outro teto: nas runs com CPU de sobra (H56) ela fica a 95% com 41-44 ms por quadro nas ~230
   listas do titulo. Censo por pipeline = H58 (VICTORY_CARD_METER_PIPELINES=1).
 
+## H58 - CENSO DA PLACA POR PIPELINE (run 20261130-184650, zero falhas; run de medicao: 14,0 fps com o medidor ligado)
+- VICTORY_CARD_METER_PIPELINES=1 (dois timestamps e um resolve a cada troca de pipeline; 15 tabelas de 256 quadros
+  no mundo; tools\cardpipes.py). O tempo das listas do titulo, 45,1 ms por quadro em media, esta' em 1.370
+  LIGACOES de pipeline por quadro, de ~1.410 pipelines distintas - cada uma ligada ~uma vez por quadro.
+- NAO HA PASSE PESADO DOMINANTE. A maior pipeline (um compute, uma vez por quadro) da' 1,24 ms (2,8%); as 48
+  maiores de cada tabela somam 19,2 ms (43%) - 5,3 ms em 3,6 ligacoes de >= 1 ms cada, 8,3 em 17 de 0,3-1 ms,
+  4,2 em 21 de 0,1-0,3 ms - e OS OUTROS 57% (25,8 ms) FICAM FORA DELAS: mais de 1.300 ligacoes pequenas
+  (draws de geometria com pixel/vertex/mesh, quase uma pipeline diferente por draw) a ~20 us cada.
+- LEITURA: custo fixo por draw/dispatch somado (troca de estado, barreiras, preparo), nao um efeito para
+  desligar ou um shader para reescrever. O fork descreve o mesmo ("the card: about 41 ms busy, the next wall";
+  no 5080 dele, 1440p nativo da' 13,7-14,5 fps em cenas de 5.000 draws, "heavily GPU-bound"; com DLSS
+  Performance cai para o lado do CPU: 20,8-24). Os nomes do shaders.rpf nao cobrem estes hashes
+  (scene-shaders.csv: a maioria sem nome).
+- Resolucao real nas runs: o titulo pede 3840x2160 ("title window fitted to the screen width=3840 height=2160
+  to=(1834, 1032)") e o monitor e' 1920x1080; VICTORY_PRESENT_1440P do ambiente e' variavel morta no fork
+  (0 arquivos) e VICTORY_NATIVE_1440P so' corrige o viewport do frontend (draw.rs). "present 1440p: False" em
+  toda run. O que se mede aqui e' o modo 4K do titulo (reescalado pelo proprio jogo) numa janela de 1080p.
+
 ## A PAREDE HOJE (C12 final, H54; medianas por quadro) E O CAMINHO PARA 60
   quadro 54,9 ms = preparo 25,5 (relogio de escrita 4, passos das listas ~15 dos quais refreshes 8-10,
   envio 5) + espera de GPU 5,2 + copia de volta 9,2 (em thread do lado) + resto ~13 (o proprio jogo)

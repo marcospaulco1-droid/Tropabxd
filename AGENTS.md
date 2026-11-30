@@ -16,7 +16,9 @@ Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RT
    árvore. Antes de montar árvore nova: `python tools\defaults_audit.py <base>..<head>` (regra 29).
 2. Ler `docs\STATE.md` (gerado: árvores, cobertura offline, TDR, últimas runs, análise da última run).
 3. Ler `docs\HIPOTESES.md` (fila do que testar, com comando e critério de aceite).
-4. Analisar o log da última run antes de mudar qualquer coisa: `runs\<run>\analysis.txt`.
+4. Analisar o log da última run antes de mudar qualquer coisa: `runs\<run>\analysis.txt` e
+   `python tools\perframe.py <run>...` (mediana das linhas "per frame" na janela pesada do mundo; a última linha do
+   log só vale o último segundo).
 5. Rodar a primeira hipótese `ABERTA` pelo `pipeline.ps1` com `-Note "Hn: ..."`.
 6. Registrar o resultado em `docs\HIPOTESES.md` (CONFIRMADA / REFUTADA / INCONCLUSIVA, com a run e o número
    ou a captura que sustenta). O que o resultado sugerir entra como hipótese nova na fila.
@@ -48,6 +50,11 @@ Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RT
 | Análise de uma run | `analyze.ps1 -Run <pasta>` → `analysis.txt` (tempo por frame, draws descartados por motivo, sistema) |
 | Resumo de uma run num comando | `python tools\runcheck.py <run>...`: veredito e falhas, os termos do quadro por faixa de draws (`tools\terms.py` — preparo, espera de GPU, cópia de volta, cada coluna com o nome no script), texturas esperando sala, a memória da placa por tipo, o piscar da gravação de tela (`tools\flicker.py --pasta`) e a folha de contatos (`runs\<run>\folha.png`). Rodar depois de toda run de jogo com gravação |
 | Gravação de tela | `python tools\screenrec.py --out runs\<run>\screenrec --depois 35 --segundos 150 --fps 10 --escala 0.5 --afinidade 0xC00` — acha so' o `victory.exe` com a janela do jogo (o título roda dentro dele; o primeiro victory.exe é o da pré-compilação) |
+| Medianas do log ao longo da run | `python tools\perframe.py <run>...` (as linhas "per frame" do host: preparo e suas partes, tells, tempo da placa, relay; janela = primeira a última linha de fps com 2.000+ draws) e `python tools\lastlines.py <run-A> <run-B> "<regex>"...` (a última linha que casa, das duas runs, lado a lado) |
+| Censo da placa por pipeline | run com `-Switches "...;VICTORY_CARD_METER_PIPELINES=1"` (medidor custa ~30% do fps: run de medição) e `python tools\cardpipes.py <run>` — ms por quadro, ligações por quadro e µs por ligação de cada pipeline, e o histograma por custo de cada ligação |
+| Quem gasta o CPU | `python tools\procs.py --out runs\<run>\procs.csv --segundos 320` (por processo: total, kernel, interrupção, DPC e os processos que mais cresceram) e `python tools\threads.py --pid <victory.exe> --segundos 280 --out runs\<run>\threads.csv` (tempo de **CPU** por fio, com o nome dos fios nossos: `victory-submit`, `victory-list-N`, `victory-relay`…; tempo de CPU não muda com preempção) |
+| Árvore nova no pipeline | `python tools\add_tree.py <nova> <origem> <pasta da worktree> <pasta do target> <cache> "<comentário 1>" ...` — clona a entrada da origem (regra 26: cópia, âncoras contadas, grava no fim) e põe o nome nas cinco listas |
+| Lançadores do jogador | `JOGAR-C11.bat` (base oficial), `JOGAR-C12.bat` e `JOGAR-C13.bat` (candidatas; `tools\jogar-c1N.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo) |
 | Amostrador do sistema | `sysmon.ps1` → `runs\<run>\sys.csv` (CPU, RAM, GPU, VRAM a cada 2 s) |
 | Histórico | `runs\history.csv`, uma pasta por run em `runs\` |
 | Pipelines pulados em toda run | `skip_pipelines.txt` (hash + evidência por linha) |
@@ -224,6 +231,21 @@ As marcadas **[guarda]** são conferidas pelo `pipeline.ps1`, que recusa a run s
     (`-WarmOnly`: 0 recusas), copiar o livro do cache da árvore anterior (`known-*.bin`, `early/slow-pipelines.txt`,
     `static-samplers.txt`), aquecer offline a lista da abertura (`tools\warm_fork.ps1 -Again`), uma run de
     aquecimento, e só então a run que conta.
+    Atalho medido em 30/11 (C13) para árvore com o **mesmo tradutor**: o cache de driver é por caminho do exe — o
+    exe novo abre a própria pasta (nome-hash) em `D:\Caches\D3DSCache` na primeira execução (o `-WarmOnly`
+    basta); copiar para ela os `*.dxcache` e `*.dxcache-wal` da pasta da árvore-mãe (os `-shm` não: são índice)
+    e a primeira run de jogo já sai quente (fila de PSOs com pico 1 contra 994 de uma árvore fria) — sem run de
+    aquecimento. A árvore-mãe é a pasta com o container grande (a C12: 788 MB).
+31. **Run vale o CPU que sobrou fora do jogo.** Medido em 30/11: `cpu_total − cpu_victory` do `sys.csv` deu
+    24–44% em **toda** run do dia; às 18:36, com o jogo **fechado**, o processo de GPU do Chrome do jogador
+    (aba pesada) media 45% do PC (`tools\procs.py`). O jogo roda em `BelowNormal`: perde núcleos (e VRAM) para
+    ele. `tools\runcheck.py` imprime "FORA DO JOGO"; acima de 30% a run não se compara com uma limpa. Fechar a
+    aba é decisão do jogador (regra 9) — pedir, não fazer. Dentro do jogo, tempo de CPU por fio
+    (`tools\threads.py`) separa trabalho real de preempção: o fio que submete gasta ~22 ms de CPU num preparo de
+    ~27 ms de relógio.
+32. **Arquivos LF são editados em modo binário.** `docs\HIPOTESES.md` é LF; a ferramenta de edição do agente
+    grava CRLF no arquivo inteiro (30/11, duas vezes). Depois de qualquer edição: `grep -c $'\r'` tem de dar 0,
+    ou inserir via Python com `open(p, "rb")`/`"wb"`.
 
 ## Fontes externas
 
@@ -255,6 +277,14 @@ Substitui a decisao de 26/11 no que diz respeito a BASE DE JOGO. As demais regra
   imagem correta (195604), piscar do escritorio morto pelo piso (200840), imagem lavada e pontos verdes/roxos tirados
   pelo aliasing off (H14b/H14c, issue #1976). A `nvidiafork` fica como referencia. `VICTORY_ROOT_BIND_CACHE` (PR
   #3068) fica DESLIGADO (H14a).
+- ATUALIZACAO 30/11 (candidatas ao lado da base oficial; a troca da base do jogador segue esperando pedido
+  explicito): C12 = arvore `nvidiafork10` (wt-nvidia-fork10, ramo `local/nvidia-rt10` = main do fork de 30/11
+  84bd61e2c + cherry-picks; RT por hardware `VICTORY_HW_RT=1`, copia de volta seletiva `VICTORY_WC_NO_BACK_HW=1`,
+  `VICTORY_POOL_SMALL=1`, luz da agua, nada deixado de fora): 18,8/17,9/18,3/18,2 contra 17,5 da C11. C13 =
+  arvore `nvidiafork11` (wt-nvidia-fork11, ramo `local/nvidia-rt11`) = C12 + PRs #4148 #4138 #4144 #4161, com os
+  tres padroes que o #4138 virou DESLIGADOS (`VICTORY_SWEEP_AHEAD=0;VICTORY_REAPER=0;VICTORY_ASYNC_SWEEP=0` - com
+  eles ligados, como o fork entrega, a mesma arvore faz 17,6: fios de fundo num CPU de 6 nucleos): 19,1/19,6
+  (H56/H57). `JOGAR-C12.bat` e `JOGAR-C13.bat` abrem cada uma (`tools\jogar-c12.ps1`, `tools\jogar-c13.ps1`).
 - O que o fork tem e a CoolFox nao tem: maquinaria de submissao ~4x mais barata, texturas virtuais do titulo
   carregando por inteiro, teto de 30 fps do titulo tiravel (`VICTORY_TITLE_FPS`), menu F1, DLSS/FG (opt-in).
 - O que a CoolFox tem e o fork precisa receber (porta a mao, uma por run): sala na placa para arenas do RT com

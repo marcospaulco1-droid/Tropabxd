@@ -46,7 +46,17 @@ def main():
     print(f"  total por quadro nas tabelas do mundo: min {min(t['total'] for t in world):.1f} / media {sum(t['total'] for t in world) / len(world):.1f} / max {max(t['total'] for t in world):.1f} ms; "
           f"ligacoes de pipeline por quadro: {sum(t['bindings'] for t in world) / len(world):.0f}; tipos: {sum(t['kinds'] for t in world) / len(world):.0f}")
     listed = sum(r[0] for t in world for r in t["rows"]) / len(world)
-    print(f"  as 48 maiores de cada tabela somam {listed:.1f} ms por quadro em media")
+    mean_total = sum(t["total"] for t in world) / len(world)
+    print(f"  as 48 maiores de cada tabela somam {listed:.1f} ms por quadro em media; o resto ({mean_total - listed:.1f} ms) fica fora delas")
+    # as 48 maiores por custo de CADA ligacao: passa pesado e raro, ou troca pequena demais
+    bins = {">= 1000 us por ligacao": [0.0, 0.0], "300-1000 us": [0.0, 0.0], "100-300 us": [0.0, 0.0], "< 100 us": [0.0, 0.0]}
+    for t in world:
+        for ms, binds, us, name in t["rows"]:
+            k = ">= 1000 us por ligacao" if us >= 1000 else "300-1000 us" if us >= 300 else "100-300 us" if us >= 100 else "< 100 us"
+            bins[k][0] += ms / len(world)
+            bins[k][1] += binds / len(world)
+    for k, (ms, binds) in bins.items():
+        print(f"    {k:24s} {ms:6.2f} ms por quadro em {binds:7.1f} ligacoes")
     agg = {}
     for t in world:
         for ms, binds, us, name in t["rows"]:
@@ -57,7 +67,7 @@ def main():
             a[3] += 1
     print(f"\n  {'ms/quadro':>9s} {'%':>5s} {'ligacoes':>8s} {'us/lig':>7s} {'tabelas':>7s}  pipeline (nome no shaders.rpf)")
     for name, (ms, binds, us, n) in sorted(agg.items(), key=lambda x: -x[1][0])[:top]:
-        print(f"  {ms:9.2f} {100 * ms / sum(t['total'] for t in world) * len(world) / len(world):5.1f} {binds:8.1f} {us:7.0f} {n:7d}  {name}  {names.get(name, '')}")
+        print(f"  {ms:9.2f} {100 * ms / mean_total:5.1f} {binds:8.1f} {us:7.0f} {n:7d}  {name}  {names.get(name, '')}")
 
 
 if __name__ == "__main__":
