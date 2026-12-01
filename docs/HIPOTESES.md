@@ -2415,6 +2415,28 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   diferentes. O launcher passa a ligar VICTORY_LIST_TAIL=512 (o fail() imprime os ultimos comandos de cada fio) e
   as runs do pipeline tambem, para a proxima queda nomear o comando.
 
+## H98 - ANTECIPAR A COPIA NA PLACA PARA A CRIACAO DA TEXTURA (VICTORY_LAZY_TEXTURES=0): REFUTADA (01/12 01:02)
+- H98 (run 20261201-010229; C19, "QUALIDADE SEM FG" com 12 fios + LIST_TAIL=512; PC quieto, 16% fora): 7,9 FPS de mediana
+  (H92, a mesma sem o switch: 24,3); VRAM 15.557 MB (mediana) de 16 GB; 138 mil faltas de pagina por segundo de mediana
+  (pico 1,27 milhao) - a placa paginando pela PCIe. Zero falhas de device, mas o jogo anda a 1/3.
+- Por que: a camada tem o switch pronto (resource.rs `lazy()`): com 0 a copia na placa de cada textura e' feita quando o
+  titulo a CRIA. No fim da run: "textures the title fills 23.345 alive 4.652 MB" (H92, lazy: 26.215 alive 2.005 MB), 15.407
+  MB em uso no comeco contra 14.631 de orcamento. E as neutras NAO caem: 67.057 em 100.000 mostragens (67%; H92: 50%),
+  0,62 quadros depois do pedido (H92: 0,15) - sem sala, o envio espera mais. O fork tinha razao no comentario do Hosted.
+- O QUE A H98 ENSINA sobre a queixa (rosto borrado, textura que some e volta): as duas sao O MESMO LIMITE, a sala da placa.
+  Na H92 (sem o switch): "the texture queue's room: 13.988 MB em uso - 746 livres em blocos + 979 reservados para alvos =
+  14.221 MB contra uma linha de 12.571 MB (86%): NO ROOM, NEW TEXTURES WAIT". Contadores da H92: 26.857 texturas feitas
+  em niveis BAIXOS por falta de sala (todas cresceram depois: borradas ate' crescerem); 105.348 texturas soltas por
+  ociosidade na run (7.675 MB) = solta e refeita a cada vez que o titulo pede de novo (cada refeita = 1 mostragem neutra);
+  3.841 ranhuras esperando sala no fim. O que aperta a sala: "card copies of title buffers" 5.805 MB (3.522 copias),
+  alvos de renderizacao 1.958 MB, BLAS 933 MB, e ~4,2 GB que o driver conta alem do que a camada rastreia. As texturas
+  do titulo em si ocupam so' 2,0 GB.
+- PROXIMA FRENTE (H99+): nao e' antecipar a copia - e' dar sala: (a) soltar da placa as copias de buffers do titulo que
+  nada le ha mais de X s (hoje so' texturas sao soltas por ociosidade: `let_go_idle`); (b) medir o que sao os ~4,2 GB
+  "outros" (pipelines/PSOs do driver, alocadores de lista, DLSS/FG, cadeia de troca); (c) na falta de sala, mostrar o
+  nivel baixo em vez do cinza (make_small ja' faz na primeira copia: 26.857 por run - conferir por captura se o cinza que
+  o jogador ve e' a refeita depois de solta, que mostra neutra, nao pequena).
+
 ## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz

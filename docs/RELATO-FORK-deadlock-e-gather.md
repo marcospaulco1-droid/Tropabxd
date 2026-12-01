@@ -147,3 +147,45 @@ For the P0 document of #4553: our numbers agree with it - "refreshes 9.2-14.7 ms
 tells a frame, 83-87 % of them known to copy nothing", the card idle behind the submitting thread (5-7 ms a frame
 when the rest of the PC is quiet), and on six cores the translating threads (1.8-1.9 processors) compete with the
 title's. `VICTORY_D3D12_BACKGROUND=0` is refused by the runtime here (`ok=false`).
+
+## K) Textures that vanish and come back, and blurred faces: both are the card's room (RTX 5070 Ti, 16 GB)
+
+All on C19 (your 11-30 main 84bd61e2c + our fixes + #4493, #4635, #4639, #4644, #4653, #4650, #4655 and three commits
+of #4480), with `VICTORY_SWEEP_AHEAD=0 VICTORY_REAPER=0 VICTORY_ASYNC_SWEEP=0` (the three defaults of #4138 cost 8 %
+on six cores), DLSS Quality at 1440p output, no frame generation, all twelve threads, `VICTORY_KEEP_SHOWN=2`: 24.3 fps
+native, zero failures in the run. The lines are from run 20261201-003404 (254 s in the world).
+
+**The pop.** "slots shown after their texture's upload (VICTORY_SHOW_AFTER=1), since the start: 150000, 0.15 frames
+after they were asked for, the longest 3; the neutral texture meanwhile in 75222": half of the slot shows that follow
+an upload show the neutral texture for one to three frames. `VICTORY_KEEP_SHOWN=2` (#4602; the code is already in the
+main we built) cuts the neutral shows by 57 % (173,974 in 200 s without it, 64-74k with it) at the same fps. With it
+every slot rewrite of the run that could keep what it showed kept it: 137,378 of the same kind elsewhere, 474 of
+another size, 58,686 others, 196,538 kept. The 793,462 "of another dimension" (a buffer where a texture showed, or
+the other dimension type) are not kept and are not what pops: most of them are table slots no draw samples.
+
+**`VICTORY_LAZY_TEXTURES=0` is not the way** (run 20261201-010229, the same settings): 7.9 fps against 24.3; the
+card at 15,557 MB of 16 GB; 138k page faults a second (1.27M at the peak) - the card paging over PCIe; "textures the
+title fills 23,345 alive 4,652 MB" (lazy: 2,005 MB). And the neutral shows did not fall: 67,057 of 100,000 (67 %),
+0.62 frames after the ask - without room the upload waits longer. The comment on `Hosted` was right.
+
+**What squeezes the room in a normal run** (end of 003404):
+- "the card's memory by kind: 13988 MB in use of a budget of 14617 MB; textures the title fills 26215 alive 2005 MB
+  (in blocks 2752 MB, 746 MB of the blocks free); textures the host renders to or writes 817 alive 1958 MB; card
+  copies of title buffers 5805 MB".
+- "the texture queue's room: 13988 MB in use - 746 MB free in texture blocks + 979 MB kept for render targets =
+  14221 MB against a line of 12571 MB (86.0 % of a budget of 14617 MB): **no room, new textures wait**".
+- "textures made from their small levels for want of room (VICTORY_SMALL_WHEN_FULL), since the start: 26857, grown
+  to their levels since 26857": 26,857 textures a run show their small levels until they grow. This is the blurred
+  face the player sees, not a texture that is missing.
+- "since the start 105348 textures the title fills let go as idle (7675 MB)" in 254 s, and 3,841 slots waiting for
+  room at the end: the copies are let go and made again the whole run, and each remaking is one more neutral show.
+- "host copies in the card's memory: 3522 copies 5805 MB; per frame: 21.3 MB sent up in 404 ranges"; "hardware RT
+  BLAS memory: budget 1459 MB, live 933 MB". About 4.2 GB is what the driver counts beyond what the layer tracks.
+
+**What we think would help, none of it tried here yet:** (a) an idle release for the card copies of title buffers as
+`let_go_idle` does for textures - today nothing lets a buffer copy go, and it is three times the texture memory;
+(b) when a copy let go as idle is asked for again, its small levels rather than the neutral texture (`make_small`
+does it on the first making only; the remaking after an idle release shows neutral); (c) a line with the card's
+memory by what the driver reports (pipelines, allocators, swap chain, DLSS/FG), to find the 4.2 GB; (d) we could
+not make an upload start at the slot's rewrite rather than at the draw's first use - with 990k rewrites a run the
+title writes views long before it draws, and we do not know which rewrite says "the memory is there now".
