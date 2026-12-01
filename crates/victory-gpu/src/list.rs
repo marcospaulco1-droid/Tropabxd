@@ -11,7 +11,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::object::{
     self, ALLOCATOR, E_INVALIDARG, HRESULT, Iid, LIST, Object, S_OK, Table, This, guid,
@@ -137,6 +137,13 @@ struct List {
     /// ([`thin`]; then there is no `host`).
     #[cfg(windows)]
     thin: thin::Front,
+    /// The thread translating into the list's host list now ([`owner_begin`];
+    /// 0: none). A second thread's translation of it, or a detach, a drop or
+    /// a reset of it meanwhile, is told ([`owners_alarm`]): the refusal at
+    /// the bake's list (0x80070057, three runs in sixteen on 2026-12-01)
+    /// has no invalid command in it and comes only when recording is fast.
+    #[cfg(windows)]
+    owner: AtomicU64,
 }
 
 /// One part of a title list cut at its waits: the waits the queue stands
@@ -613,6 +620,89 @@ type ListMap<T> = std::collections::HashMap<
 /// it has one part and that part is in the entry being filled; otherwise
 /// the second naming is dropped (logged once).
 #[cfg(windows)]
+/// A number for the calling thread, for [`List::owner`] ([`owners_alarm`]
+/// has its name).
+#[cfg(windows)]
+fn thread_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static NUMBER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    NUMBER.with(|n| {
+        if n.get() == 0 {
+            let got = NEXT.fetch_add(1, Ordering::Relaxed);
+            n.set(got);
+            let name = std::thread::current().name().unwrap_or("?").to_owned();
+            thread_names().lock().unwrap_or_else(|e| e.into_inner()).insert(got, name);
+        }
+        n.get()
+    })
+}
+
+/// The name each thread had when it first took a number.
+#[cfg(windows)]
+fn thread_names() -> &'static std::sync::Mutex<std::collections::HashMap<u64, String>> {
+    static NAMES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, String>>> =
+        std::sync::OnceLock::new();
+    NAMES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Two threads on one list of ours: counted, told the first eight times and
+/// then at powers of two, with both threads' names.
+#[cfg(windows)]
+fn owners_alarm(what: &str, list: This, first: u64, second: u64) {
+    static TOLD: AtomicU64 = AtomicU64::new(0);
+    let n = TOLD.fetch_add(1, Ordering::Relaxed) + 1;
+    if n > 8 && !n.is_power_of_two() {
+        return;
+    }
+    let names = thread_names().lock().unwrap_or_else(|e| e.into_inner());
+    let name = |t: u64| names.get(&t).cloned().unwrap_or_else(|| format!("{t} (unnamed)"));
+    tracing::warn!(
+        times = n,
+        what,
+        first = %name(first),
+        second = %name(second),
+        list = ?list,
+        "a list of ours is used by two threads at once"
+    );
+}
+
+/// The calling thread begins to translate into `list`'s host list
+/// ([`owner_end`] ends): another thread's translation of it that began
+/// before this one ended is told.
+#[cfg(windows)]
+pub(crate) fn owner_begin(list: This) {
+    // SAFETY: a list of ours.
+    let owner = unsafe { &(*list.cast::<List>()).owner };
+    let me = thread_number();
+    let was = owner.swap(me, Ordering::AcqRel);
+    if was != 0 && was != me {
+        owners_alarm("translated by two threads at once", list, was, me);
+    }
+}
+
+/// [`owner_begin`] is over: the list is nobody's.
+#[cfg(windows)]
+pub(crate) fn owner_end(list: This) {
+    // SAFETY: a list of ours.
+    unsafe { (*list.cast::<List>()).owner.store(0, Ordering::Release) }
+}
+
+/// Whether another thread is translating into `list` now, and the telling
+/// when it is: for what takes the list (a submission, its drop, its reset).
+#[cfg(windows)]
+pub(crate) fn owner_check(list: This, what: &str) -> bool {
+    // SAFETY: a list of ours.
+    let owner = unsafe { (*list.cast::<List>()).owner.load(Ordering::Acquire) };
+    let me = thread_number();
+    if owner == 0 || owner == me {
+        return false;
+    }
+    owners_alarm(what, list, owner, me);
+    true
+}
+
 pub(crate) fn detach_parts(lists: &[This]) -> Parts {
     let mut parts: Parts = vec![(Vec::new(), Vec::new(), Vec::new())];
     // The lists taken: where its one host list is (entry, place), or none
@@ -646,6 +736,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             fresh.leave_open();
             Some(fresh)
         };
+        owner_check(this, "taken by a submission while a thread translates into it");
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
@@ -726,6 +817,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             fresh.leave_open();
             Some(fresh)
         };
+        owner_check(this, "taken by a submission while a thread translates into it");
         let list = this.cast_mut().cast::<List>();
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
@@ -875,6 +967,8 @@ fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
         gate: Vec::new(),
         #[cfg(windows)]
         thin: Default::default(),
+        #[cfg(windows)]
+        owner: AtomicU64::new(0),
     });
     #[cfg(not(windows))]
     let _ = pipeline;
@@ -974,6 +1068,8 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     if allocator.is_null() {
         return E_INVALIDARG;
     }
+    #[cfg(windows)]
+    owner_check(this, "reset while another thread translates into it");
     let _called = crate::timeline::span("the title's list Reset");
     check_put(&[this], "Reset");
     // A wait recorded and never submitted goes with the recording.
@@ -3332,7 +3428,7 @@ extern "system" fn sample_mask_x(this: This, mask: u64) {
     with_binding(this, |s| s.set_sample_mask(mask));
     #[cfg(not(windows))]
     let _ = this;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     static SEEN: AtomicBool = AtomicBool::new(false);
     if mask != u64::MAX && !SEEN.swap(true, Ordering::Relaxed) {
         tracing::warn!(

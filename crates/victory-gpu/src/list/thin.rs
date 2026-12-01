@@ -452,8 +452,10 @@ impl Drop for Recording {
             if !inner.closed {
                 // Left in the middle.
                 STATS[3].fetch_add(1, Relaxed);
+                super::owner_check(inner.back as This, "closed at a recording's end while a thread translates into it");
                 super::close(inner.back as This);
             }
+            super::owner_check(inner.back as This, "let go of at a recording's end while a thread translates into it");
             held(&BACKS).push(inner.back);
         }
     }
@@ -1122,6 +1124,7 @@ pub(crate) fn tail_text() -> String {
 /// Makes the calls of a stream on `list`: how many, and whether the last one
 /// closed it. Once `left` says so only what must not be lost is done.
 fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
+    super::owner_begin(list);
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
     let share = super::wait_share();
@@ -1256,6 +1259,7 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             _ => {}
         }
     }
+    super::owner_end(list);
     (calls, closed)
 }
 
