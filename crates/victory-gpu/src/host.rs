@@ -3170,6 +3170,10 @@ fn record_plane_pass(
     plane: &ID3D12Resource,
     views: &Mutex<Option<ID3D12DescriptorHeap>>,
 ) {
+    if host_tail() > 0 {
+        // SAFETY: live resources.
+        host_op(format!("plane pass: depth {} plane {}", unsafe { said(&depth.GetDesc()) }, unsafe { said(&plane.GetDesc()) }));
+    }
     static PASS: PlanePass = PlanePass { made: Mutex::new(Vec::new()) };
     let Some(host) = host() else { return };
     // SAFETY: live resources.
@@ -3337,11 +3341,13 @@ fn record_twin_copy(
         crate::barstat::rb(list, &[transition(through, common, dest)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_from + i as u32;
+            op_copy("twin plane to buffer", through, row.Offset, from, index as u64, None);
             list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None);
         }
         crate::barstat::rb(list, &[transition(through, dest, source)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_to + i as u32;
+            op_copy("twin plane from buffer", to, index as u64, through, row.Offset, None);
             list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None);
         }
         crate::barstat::rb(list, &[transition(through, source, common)]);
@@ -11600,28 +11606,44 @@ impl HostList {
         let this = std::thread::current();
         *self.first_closer.lock().unwrap_or_else(|e| e.into_inner()) = this.name().map(str::to_owned);
         let _closing = crate::timeline::span("closing a host list");
+        let marked = host_tail() > 0;
+        let mark = |what: &str| {
+            if marked {
+                host_op(format!("close: {what}"));
+            }
+        };
         self.left_open[0].store(0, Ordering::Release);
+        mark("flush_indirect");
         self.flush_indirect();
+        mark("leave_mesh");
         self.leave_mesh();
         if crate::query::enabled() {
             self.queries.lock().unwrap_or_else(|e| e.into_inner()).close(&self.list);
         }
+        mark("twins_to_depth");
         self.twins_to_depth(false);
+        mark("textures_back");
         self.textures_back();
         let scratch = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some((scratch, _)) = scratch {
             if close_lean() >= 2 {
                 self.deferred().indirect_readable = 0;
             } else {
+                mark("indirect_common");
                 self.indirect_common(&scratch);
             }
         }
+        mark("batches_common");
         self.batches_common();
+        mark("between_common");
         self.between_common();
+        mark("card_budget_out");
         self.card_budget_out();
         if !coming_at_submit() {
+            mark("take_coming");
             self.take_coming();
         }
+        mark("before Close");
         crate::cardmeter::end(&self.list, crate::cardmeter::Span::from_raw(self.pipeline_meter.swap(u32::MAX, Ordering::Relaxed)));
         crate::cardmeter::end_named(
             &self.list,
@@ -13055,6 +13077,7 @@ impl HostList {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
+            op_copy("budget", mapped, offset + 4, card, 4, None);
             self.list.CopyBufferRegion(mapped, offset + 4, card, 4, 16);
             crate::barstat::rb(&self.list, &[transition(
                 card,
@@ -13131,6 +13154,18 @@ impl HostList {
             .iter()
             .map(|(b, _)| transition(b, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON))
             .collect();
+        if host_tail() > 0 {
+            for b in &barriers {
+                // SAFETY: a transition barrier names its resource.
+                let t = unsafe { &b.Anonymous.Transition };
+                host_op(format!(
+                    "transition (between) {} {:#x}->{:#x}",
+                    t.pResource.as_ref().map(|r| said(&unsafe { r.GetDesc() })).unwrap_or_else(|| "no resource".to_owned()),
+                    t.StateBefore.0,
+                    t.StateAfter.0
+                ));
+            }
+        }
         // SAFETY: an open list and live buffers this recording left in
         // `COPY_SOURCE`.
         unsafe { self.list.ResourceBarrier(&barriers) };

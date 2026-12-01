@@ -2292,6 +2292,10 @@ extern "system" fn copy_texture_region(
             _upload = buffer;
         } else {
             let Some(copy) = crate::resource::host_copy(src.resource) else {
+                crate::host::host_op(format!(
+                    "copy left out: no host copy of the source {:?} (the card has no room, or it is refused)",
+                    src.resource
+                ));
                 return;
             };
             src_copy = Some(copy);
@@ -2700,6 +2704,22 @@ fn read_back(
     // SAFETY: an open list; both locations in the host's layout (asserted
     // in `copy_texture_region`), naming a live texture and our buffer, which
     // the list keeps until it is reset; the box is the title's.
+    if crate::host::host_tail() > 0 {
+        // SAFETY: live resources (the source texture and our buffer).
+        let (t, bf) = unsafe { (texture.GetDesc(), buffer.resource().GetDesc()) };
+        crate::host::host_op(format!(
+            "copy read back: buffer {} bytes at {:#x} (region {} slices of {} rows of {} bytes, extent {:?}) <- {} sub {} box {:?}",
+            bf.Width,
+            offset,
+            shape.depth,
+            shape.rows,
+            shape.row,
+            extent,
+            crate::host::said(&t),
+            src.footprint.offset,
+            host_box.map(|b| unsafe { [(*b).left, (*b).top, (*b).front, (*b).right, (*b).bottom, (*b).back] })
+        ));
+    }
     unsafe {
         list.list
             .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
@@ -3430,7 +3450,7 @@ extern "system" fn sample_mask_x(this: This, mask: u64) {
     with_binding(this, |s| s.set_sample_mask(mask));
     #[cfg(not(windows))]
     let _ = this;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     static SEEN: AtomicBool = AtomicBool::new(false);
     if mask != u64::MAX && !SEEN.swap(true, Ordering::Relaxed) {
         tracing::warn!(
