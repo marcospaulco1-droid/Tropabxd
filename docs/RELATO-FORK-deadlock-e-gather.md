@@ -220,9 +220,23 @@ the copy does not hold) crashed on its first run reading `GetDesc` of a source "
 D3D12Core's `.rdata` (a vtable): run 20261201-013954, `crash-20836.dmp`, `sub_held_raw` <- `copy_texture_region`.
 `title_written(texture)` had read the same `texture` a few calls before. We take that for the freed copy.
 
-**Our fix (three commits on `local/nvidia-rt19`: 514bf4ac4, 8c466a9ec, de06b00e3), unproven until a long run
-without the failure:** `copy_texture_region` and `typed()` keep `host_copy`'s `Arc` of both textures to the end of the
-call, and no copy is recorded whose index is past the copy (`sub_held`; the copy is left out and told with both
-descriptions). The same lending is at the other 46 `host_resource` call sites; a `host_resource` that returns the
-`Arc` (or a guard) would close the class. To reproduce the failure without the debug layer (which your H36 found
-keeps it from coming): the opening's second minute at 5-18 fps with the card full ("no room, new textures wait").
+**Since then (the same day):** with those three commits in the exe the failure came again - run 20261201-024331, 4K mode,
+112 s, the same nine-level bake, and no fit, type, index or hold warning in the log: so the lent reference and the index are
+real defects but not what closes the list. A check we then put on every whole copy (`alike`, 5b4f93e6b) found 22 copies a
+run between subresources of other extents and formats (a 5808x5808 BC1 atlas taking a 330x330 R32G32_UINT subresource,
+a 2048x2048 BC3 of 12 levels taking a 512x512 RGBA32 of 10 level by level) - the host takes them all, every clean run has
+them: only a box past the edge is refused, not a whole copy of another size. So it only tells now. What is left in that
+list, and what our last guard covers (8ce93692c, `record_upload`): the layer's own upload, recorded inside the translation
+of the title's first copy (`VICTORY_COPY_OVER_TITLE`), copies each of the staging's levels at `staging.first - level0 + i`
+without looking at the host copy as it is now - one made again from its small levels, for want of room, holds fewer - nor
+at the bytes of the upload buffer; a staging of another shape names a subresource the copy does not hold, or bytes past the
+buffer, and the list does not close. It fires under the same conditions as the failure (the card full, the bake's first
+touch). Two runs without the failure since (025855, 031403, 4K mode), the guard not yet seen to fire: not proven. The
+debug layer is the way to end this, if it can be made to come with it on.
+
+**The three commits stand on their own** (`local/nvidia-rt19`: 514bf4ac4, 8c466a9ec, de06b00e3; `local/nvidia-rt20`
+the same on your 11-30 main): `copy_texture_region` and `typed()` keep `host_copy`'s `Arc` of both textures to the end
+of the call, and no copy is recorded whose index is past the copy (`sub_held`; left out and told with both descriptions).
+The same lending is at the other 46 `host_resource` call sites; a `host_resource` that returns the `Arc` (or a guard)
+would close the class. To reproduce the failure without the debug layer (which your H36 found keeps it from coming): the
+opening's second minute at 5-18 fps with the card full ("no room, new textures wait"), 4K mode.

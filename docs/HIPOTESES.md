@@ -2541,6 +2541,21 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   grava as copias do staging para a copia na placa, por nivel, em `staging.first - level0 + i`, sem olhar a copia como ela
   esta' agora (uma refeita PEQUENA por falta de sala tem menos niveis) nem os bytes do buffer de envio. Guarda: H102.
 
+## H102 / H103 - A GUARDA NO ENVIO NAO DISPAROU; O EXE FINAL DA C22 FICA (01/12 03:14 e 03:21)
+- H102 (run 20261201-031403; C22 + guarda no envio 8ce93692c; modo 4K; 31% de carga fora): 19,8, 267 s, ZERO falhas, a
+  guarda do envio sem um aviso (a `alike` avisou as mesmas 22 copias de atlas, agora so' avisando). H103 (run
+  20261201-032117; o mesmo exe na configuracao do jogador, QUALIDADE SEM FG com 12 fios; 28% fora): 25,0 FPS de mediana
+  (o melhor numero da configuracao; faixas 29,9 / 25,4 / 21,3), 262 s, ZERO falhas, nenhum aviso. Este e' o exe que o
+  JOGAR.bat abre (nvidiafork20 @ 8ce93692c).
+- A QUEDA, EM QUE PE' ESTA': a causa NAO esta' provada. O que se sabe: (a) acontece entre 106 e 133 s, sempre na lista do
+  bake (niveis 0-8 <- 3-11), com a placa sem sala ("no room, new textures wait" nas linhas anteriores); (b) nao e' o
+  indice fora da faixa (guarda desde 514bf4ac4, nunca disparou numa queda), nao e' a referencia emprestada (com o Arc seguro
+  a H96 caiu igual), nao e' extensao/formato das copias inteiras (o host aceita: H97); (c) sobra, dentro da copia de
+  textura, a copia NOSSA do envio (record_upload: nivel que a copia nao tem ou bytes alem do buffer) - guarda desde
+  8ce93692c, ainda nao disparada - e, fora dela, o grupo de barreira e o SetDescriptorHeaps da lista. Proximo passo se
+  voltar: debug layer em build diag, no modo 4K; ou VICTORY_COPY_OVER_TITLE=0 numa run (desliga o envio antes da copia: se
+  a queda sumir, e' ele). Hoje: 2 quedas em 13 runs (H93 e H96); 3 runs limpas com as guardas todas (H102, H103 e a H94).
+
 ## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz

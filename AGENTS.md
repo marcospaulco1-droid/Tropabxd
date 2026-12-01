@@ -272,16 +272,16 @@ continuam valendo (RT sempre on; nada capado; tudo em D:; launcher so' muda com 
   geracao de quadros 3x, cache de DirectStorage, os tres padroes do #4138 desligados; KEEP_SHOWN=2; LIST_TAIL=512; tela
   cheia; menu F1 salvo por cima). `JOGAR-C22.bat` e' o mesmo. C19, C18 e C11-C14 sao referencias.
 - C22 = ramo `local/nvidia-rt20` (worktree `wt-nvidia-fork20`, exe em `target-nvidia-fork20\diag`, cache
-  `D:\victory-data\cache-nvidia-fork20` = copia da C19, 22,1 GB) = rt17 + a216d59a2, 2387c491b, 558872b4a:
+  `D:\victory-data\cache-nvidia-fork20` = copia da C19, 22,1 GB) = rt17 + a216d59a2, 2387c491b, 558872b4a,\n  5b4f93e6b, 8ce93692c:
   (1) `copy_texture_region` e `typed()` seguram o Arc<HostTexture> das duas texturas ate' o fim da chamada - `host_resource()`
   emprestava uma referencia de dentro de um Arc que ele mesmo soltava, e a copia morria quando outro fio a substituia
   (mais niveis, crescida) ou a solta por ociosidade, com a substituida liberada 1 s depois; (2) nenhuma copia e' gravada
-  nomeando um subrecurso que a copia na placa nao tem (o indice passava modulo dos niveis em `sub_extent`).
+  nomeando um subrecurso que a copia na placa nao tem (o indice passava modulo dos niveis em `sub_extent`);\n  (3) a conferencia `alike` das duas extensoes so' AVISA (o host aceita copia inteira de outra extensao e formato:\n  22 por run em toda run limpa - H97); (4) a guarda no ENVIO (`record_upload`): nenhuma copia do staging nomeia nivel que\n  a copia nao tem nem bytes alem do buffer de envio (a copia NOSSA gravada dentro da primeira copia do titulo).
 - A QUEDA: "host GPU failure: a host command list did not close (0x80070057)" - 4 em ~75 runs (H70, H83, H91, H93), sempre
   entre 106 e 133 s de mundo. O rastro (LIST_TAIL=512, run 20261201-012256) = o bake do titulo: nove CopyTextureRegion
   textura -> textura, destino niveis 0-8 <- origem niveis 3-11, duas listas seguidas, a segunda recusada. Causa provavel
   (nao provada): a referencia emprestada de uma copia ja' liberada (run 20261201-013954 leu uma vtable do D3D12Core no
-  lugar da textura de origem). O mesmo emprestimo esta' nos outros 46 pontos de `host_resource()`: relato ao fork, secao L.
+  lugar da textura de origem). O mesmo emprestimo esta' nos outros 46 pontos de `host_resource()`: relato ao fork, secao L.\n- ESTADO HONESTO DA QUEDA (01/12 03:20): com os commits (1) e (2) no exe ela VOLTOU (H96, run 20261201-024331, modo\n  4K, 112 s) - defeito real, mas nao e' o que fecha a lista. As quatro guardas fecham os buracos achados; a causa nao esta'\n  provada. Desde entao duas runs limpas no modo 4K (H97, H102) sem a guarda do envio disparar. Proximo passo se voltar:\n  debug layer em build diag (o fork mediu que com ele a queda nao vem - tentar no modo 4K).\n  Hoje: 2 quedas em 11 runs do dia (18%), 4 em ~75 antes.
 - Medido (H100 e H101, zero falhas, 255-259 s de mundo, guarda sem um aviso, fila de PSOs pico 0): 23,5 / 23,4 de mediana;
   por faixa 29,9 / 23,7 / 20,7; preparo 20,9 ms (H92 = C19: 24,3; 29,9 / 24,9 / 21,7; preparo 21,0). Os consertos nao
   custam nada medivel. A C19 fazia 22,3 / 21,8 / 21,5 no modo 4K com o PC quieto (H77-H79).
