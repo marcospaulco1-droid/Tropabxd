@@ -2574,6 +2574,16 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   sobram: as copias do envio (guarda 8ce93692c, nao estava no exe da H96, nao disparou em H102-H104) e as transicoes.
   H106 provoca a pressao de sala (ROOM_PERCENT=40) para fazer a guarda disparar.
 
+## H106 - PRESSAO DE SALA PROVOCADA (ROOM_PERCENT=40 -> a camada limita a 50%): A QUEDA NAO VEIO E A GUARDA NAO DISPAROU (01/12 03:56)
+- H106 (run 20261201-035630; C22 @ 8ce93692c, modo 4K + VICTORY_TEXTURE_ROOM_PERCENT=40; a camada clampa em 50%: "against
+  a line of 7012 MB (50.0 %)", 12.523 MB em uso): 20,4 de mediana (32% de carga fora), 263 s, ZERO falhas, guarda do envio
+  sem um aviso; 30.193 texturas feitas pequenas por falta de sala (H100-H103: 26-29 mil - a pressao normal ja' e' quase
+  esta'), 110.874 soltas por ociosidade. A hipotese "a copia do envio fora da faixa quando a copia e' refeita pequena"
+  nao encontrou o caso nem sob pressao forçada; fica aberta, nao confirmada.
+- CONTA DA QUEDA HOJE, com as guardas (indice, Arc, alike, envio) no exe: H97, H102, H103, H104, H105 (diag), H106 = 6
+  runs sem queda, 1 (H96) com as duas primeiras guardas. Antes das guardas: 4 em ~75 runs + H93. O debug layer nunca a
+  deixa vir (0 em 5). Para retomar: repetir o modo 4K (1 queda em 6 hoje) ou instrumentar as transicoes da lista do bake.
+
 ## A PAREDE HOJE (C22, H57-H103; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
