@@ -2603,9 +2603,9 @@ fn keep_free_bytes() -> u64 {
 }
 
 /// The bytes of host texture copies the dynamic reserve leaves room for:
-/// the card's budget less \`VICTORY_TEXTURE_KEEP_FREE_MB\` and the bytes the
+/// the card's budget less `VICTORY_TEXTURE_KEEP_FREE_MB` and the bytes the
 /// title holds on the card that are not host copies (render targets,
-/// buffers, scratch). \`None\` with the reserve off or no card query.
+/// buffers, scratch). `None` with the reserve off or no card query.
 #[cfg(windows)]
 fn dynamic_texture_cap(memory: Option<[u64; 4]>) -> Option<u64> {
     let keep = keep_free_bytes();
@@ -2616,6 +2616,34 @@ fn dynamic_texture_cap(memory: Option<[u64; 4]>) -> Option<u64> {
     let total = HOST_TEXTURES[1].load(std::sync::atomic::Ordering::Relaxed);
     let others = used.saturating_sub(total);
     Some(budget.saturating_sub(keep).saturating_sub(others))
+}
+
+/// Whether the dynamic VRAM reserve (`VICTORY_TEXTURE_KEEP_FREE_MB`) holds back
+/// a first-time texture upload of `reserve` bytes.
+///
+/// An upload that fits within `budget - keep` even if it commits new card bytes
+/// passes without touching the pool lock. Once `used + reserve + keep > budget`,
+/// growing card usage would eat into the reserve, so the upload is admitted only
+/// when an existing free range in the texture pool (`widest_free`) can hold it
+/// without allocating a new block.
+#[cfg(any(windows, test))]
+fn dynamic_reserve_refuses(
+    memory: Option<[u64; 4]>,
+    keep: u64,
+    reserve: u64,
+    free_blocks: u64,
+    widest_free: impl FnOnce() -> u64,
+) -> bool {
+    if keep == 0 {
+        return false;
+    }
+    let Some([budget, used, ..]) = memory else {
+        return false;
+    };
+    if used.saturating_add(reserve).saturating_add(keep) <= budget {
+        return false;
+    }
+    reserve > free_blocks || reserve > widest_free()
 }
 
 fn first_upload_allowance_mb() -> u64 {
@@ -2655,26 +2683,24 @@ pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> b
             return false;
         }
     }
-    // A card that runs out of its budget mid-frame has the driver refuse a
-    // command list and the run ends there (2026-11-30: 8 GiB card, texture
-    // copies 5.1 GiB of 7.4 GiB, "a host command list did not reset
-    // (0x8007000E)"). Keep `VICTORY_TEXTURE_KEEP_FREE_MB` (1 GiB by
-    // default, 0: off as before) of the card's budget free: the cap for the
-    // host copies is what the budget leaves after the other card bytes
-    // (render targets, buffers, scratch) and that reserve, so it moves with
-    // the scene instead of a fixed byte count.
-    if let Some(cap) = dynamic_texture_cap(memory) {
-        let total = HOST_TEXTURES[1].load(std::sync::atomic::Ordering::Relaxed);
-        if total.saturating_add(reserve) > cap {
-            FIRST_UPLOAD_REASONS[FirstUpload::ExplicitBudget as usize]
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return false;
-        }
-    }
     // One look at the free part of the texture heaps: the same bytes are
     // subtracted from `used` below, and are what a placed texture takes before
     // a new block is asked for (pool.rs `texture_room`).
     let free_blocks = crate::pool::texture_room();
+    let mut widest_cached = None;
+    let mut widest_free = || *widest_cached.get_or_insert_with(crate::pool::texture_widest_free);
+    // A card that runs out of its budget mid-frame has the driver refuse a
+    // command list and the run ends there (2026-11-30: 8 GiB card, texture
+    // copies 5.1 GiB of 7.4 GiB, "a host command list did not reset
+    // (0x8007000E)"). Keep `VICTORY_TEXTURE_KEEP_FREE_MB` (512 MiB by
+    // default, 0: off as before) of the card's budget free against new block
+    // allocations, while still allowing first uploads that reuse an existing
+    // free range in the texture pool without growing card memory.
+    if dynamic_reserve_refuses(memory, keep_free_bytes(), reserve, free_blocks, &mut widest_free) {
+        FIRST_UPLOAD_REASONS[FirstUpload::ExplicitBudget as usize]
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return false;
+    }
     let counted = memory.map_or(0, |[_, used, ..]| {
         used.saturating_sub(free_blocks)
             + crate::shadow::card_room_kept()
@@ -2690,11 +2716,9 @@ pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> b
         filled,
         counted,
         free_blocks,
-        // Only looked at over budget (issue #1496); a walk of every block's
-        // ranges under the pool's lock otherwise.
-        // ponytail: a scan per over-budget decision; keep a running widest in
-        // pool.rs if it shows in a profile.
-        if memory.is_some_and(|[budget, used, ..]| used >= budget) { crate::pool::texture_widest_free() } else { 0 },
+        // Only looked at over budget (issue #1496); reuses `widest_cached` if
+        // `dynamic_reserve_refuses` already queried it.
+        if memory.is_some_and(|[budget, used, ..]| used >= budget) { widest_free() } else { 0 },
     );
     FIRST_UPLOAD_REASONS[why as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     why == FirstUpload::Allow
@@ -8779,6 +8803,39 @@ float4 lit() : SV_Target { return 1.0; }
             super::first_upload_decision(memory, 0, true, false, 128, ceiling, budget, 0, 0),
             super::FirstUpload::Allow
         );
+    }
+
+    #[test]
+    fn dynamic_reserve_admits_first_uploads_that_reuse_existing_pool_ranges() {
+        const MIB: u64 = 1 << 20;
+        let budget = 13_400 * MIB;
+        let keep = 512 * MIB;
+        // 13,000 MiB used leaves 400 MiB under budget (< 512 MiB reserve), while
+        // already-allocated 64 MiB texture pool heaps hold 320 MiB free with a
+        // 16 MiB contiguous range.
+        let tight = Some([budget, 13_000 * MIB, 0, 0]);
+        assert!(
+            !super::dynamic_reserve_refuses(tight, keep, 4 * MIB, 320 * MIB, || 16 * MIB),
+            "upload fitting an existing pool range commits no new card memory"
+        );
+        assert!(
+            super::dynamic_reserve_refuses(tight, keep, 4 * MIB, 320 * MIB, || 64 * 1024),
+            "fragmented pool without a usable range would allocate a new block past the reserve"
+        );
+        assert!(
+            super::dynamic_reserve_refuses(tight, keep, 32 * MIB, 16 * MIB, || 16 * MIB),
+            "upload larger than aggregate free pool space must be refused at the reserve"
+        );
+        // With plenty of room under `budget - keep`, `widest_free` is never scanned.
+        let roomy = Some([budget, 12_000 * MIB, 0, 0]);
+        let mut scanned = false;
+        assert!(!super::dynamic_reserve_refuses(roomy, keep, 4 * MIB, 0, || {
+            scanned = true;
+            0
+        }));
+        assert!(!scanned, "fast path under budget - keep must not scan pool ranges");
+        assert!(!super::dynamic_reserve_refuses(tight, 0, 64 * MIB, 0, || 0));
+        assert!(!super::dynamic_reserve_refuses(None, keep, 64 * MIB, 0, || 0));
     }
 
     /// Fork PR #1336 (CwWwWwW, f8fab6fb): the source a placed view aliases
