@@ -240,3 +240,45 @@ of the call, and no copy is recorded whose index is past the copy (`sub_held`; l
 The same lending is at the other 46 `host_resource` call sites; a `host_resource` that returns the `Arc` (or a guard)
 would close the class. To reproduce the failure without the debug layer (which your H36 found keeps it from coming): the
 opening's second minute at 5-18 fps with the card full ("no room, new textures wait"), 4K mode.
+
+## M) The refusal at the bake's list: what the runtime refuses, what the debug layer does not see, and a race in the thin design
+
+**The probe** (`runs/state/closeprobe`, a hundred lines of Rust on windows 0.62, release, no debug layer) records one
+command and closes the list. Refused with 0x80070057 at `Close`: a whole copy whose source subresource holds more bytes
+than the destination's (BC3 8x8 <- BC3 32x32; RGBA 32x32 <- 256x256; the source's level 9 of a 2048/12 into a 256/6's
+level 0); a whole copy between formats whose element sizes differ (R16G16B16A16F <- R8G8B8A8); a subresource index past
+the texture's; a box not multiple of the block on BC (2x2 on BC1); a transition whose states are the same (COMMON ->
+COMMON); a transition of a subresource the texture does not have; `SetDescriptorHeaps` with a heap that is not shader
+visible; `CopyBufferRegion` past the end of a buffer (offsets and sizes need no alignment: 2 and 3 are taken). Accepted:
+a whole copy between formats whose element sizes are equal and whose source is the smaller (BC3 2048 <- RGBA32 512;
+BC1 5808 <- R32G32 330: the 22 atlas copies a run); the bake's own nine levels (level k <- level k+3); a second
+`Close` on a closed list is E_FAIL (0x80004005), not 0x80070057 - so the refusal is not a double close.
+
+**With the debug layer on** (C22 built `--profile diag --features diagnostics`, 4K mode, `VICTORY_D3D12_DEBUG=1`):
+eleven runs between us, no refusal, and no message at all about `CopyTextureRegion` or `Close`; without it the refusal
+came in 3 of 16 runs today (4 in 75 before). The layer makes the recording of every call slower; the refusal needs it
+fast.
+
+**What is in the list that is refused**, from the tail (three times now, 012256, 024331, 040251): Reset,
+SetDescriptorHeaps, nine `CopyTextureRegion` (levels 0-8 <- 3-11), a barrier group that records nothing, nine more,
+Close. Every command in it is valid by the rules above: the title's copies (element sizes equal, extents equal: checked
+by `alike`, 5b4f93e6b, told 17 times a run and never on these), their indices (`sub_held`), the twins' copies
+(`host_target`, `fit_copy`: no cut ever told), our own copies (`record_upload`'s index and bytes, 8ce93692c: never told;
+`zeros`: its footprints come from the texture's own description), the transitions (`transition()` returns only when the
+state changes, and `legal_for` has the same flags on both sides). Under `VICTORY_COPY_OVER_TITLE=0` (run 20261201-032942) and with
+the room line at 50 % (035630) the refusal did not come: neither proves anything at one run each.
+
+**So we think it is the recording itself**, not a command: two threads recording into one command list at once make
+D3D12's command stream invalid, and `Close` refuses it. The place we would look: `thin::Recording` and the pool of back
+lists (`BACKS`). `Recording::drop` pushes its back list into `BACKS` when the last `Arc` goes, and `detach_parts`
+(`queue::behind::jobs_of`) reads that same back list after `submitted()` let the Front's `Arc` go: `mem::replace(&mut
+list.host, spare)`, then `mem::take(&mut list.earlier)`, `list.uploads.lock()`, `list.state.lock()`. A new recording begun
+on the title's list right after its submission (`Front::begin` -> `leave()`) can already have taken the back list out of
+`BACKS` and be recording into it (its spare host list) while the lane takes its uploads and its state away. That is a
+hypothesis; the way to end it is a `closing`-style owner flag on the back list, or an `Arc` to the back list in the lane's
+job, or the tell: `VICTORY_LIST_TAIL` of two threads naming one host list.
+
+What we added and keep (`local/nvidia-rt20`: a216d59a2 2387c491b 558872b4a 5b4f93e6b 8ce93692c 9867570ca): the copy
+call and `typed()` hold both copies' `Arc`s; no copy is recorded past the copy's subresources; no upload is recorded past
+its buffer; `alike` tells; a list is closed once (never seen to be needed). None of it changed the refusal's rate as far
+as sixteen runs can say.

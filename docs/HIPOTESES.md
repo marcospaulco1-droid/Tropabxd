@@ -2631,7 +2631,26 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   visto), transicao igual a igual (nao achado no codigo), formato diferente numa copia NOSSA (envio do staging cujo
   footprint tenha o formato antigo de uma copia refeita).
 
-## A PAREDE HOJE (C22, H57-H103; medianas por quadro) E O CAMINHO PARA 60
+## H111 / H112 / H113 / H114 - ONZE RUNS COM O DEBUG LAYER, NENHUMA QUEDA; O EXE DO JOGAR.bat VALIDADO (01/12 04:51-05:10)
+- H111, H112, H113 (C22 em build de diag, modo 4K, debug layer, 170 s cada): 16,9 / 18,4 / 18,2, sem a queda e sem uma
+  mensagem do runtime sobre copias ou Close. Sao 11 runs limpas com o debug layer (0 quedas) contra 3 em 16 sem ele
+  hoje: p ~ 0,09 se ele nao mudasse nada - ha evidencia de que a validacao, deixando a gravacao lenta, evita a recusa.
+  A serie com o debug layer nao vai nomear o comando: encerrada.
+- H114 (o exe que fica: C22 release @ 9867570ca, na configuracao do jogador sem FG, 12 fios): 23,3 de mediana, 51
+  amostras, ZERO falhas, nenhum aviso novo. Com a H110 (modo 4K, 19,0) sao duas runs limpas com este exe. O
+  target-nvidia-fork20/diag voltou a ser o release (cmp conferido) depois da serie com o build de diag.
+- A COPYBUFFERREGION tambem foi sondado: offset e tamanho sem alinhamento passam (2 e 3 bytes); passar do FIM do buffer
+  recusa (offset 4096 numa de 4096, ou 4092+8).
+- ONDE FICA A QUEDA (01/12 05:10): causa NAO provada, NAO consertada. Tudo o que esta' na lista do bake e' valido pelas
+  regras medidas; a recusa so' vem com a gravacao rapida. Hipotese vigente: duas threads gravando na mesma lista
+  (desenho fino do fork: Recording::drop devolve a lista de tras ao BACKS enquanto a fila de submissao ainda a le em
+  detach_parts - relato, secao M). Para retomar: flag de dono na lista de tras, ou um rastro por lista que nomeie os
+  dois fios. O build de diag da C22 esta' pronto em target-nvidia-fork20-diag (nao serve para o debug layer, mas serve
+  para instrumentar).
+- FERRAMENTA NOVA: runs/state/closeprobe (Rust + windows 0.62, cargo run --release --offline) - a sonda do que o
+  runtime recusa ao fechar uma lista; usar antes de suspeitar de qualquer comando.
+
+## A PAREDE HOJE (C22, H57-H114; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
   ja' e' teto de 47 fps por quadro, com tudo o resto de graca) + copias 8,8-9,7 (dentro do preparo: o refresco das
