@@ -2475,6 +2475,16 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - PROXIMO: C22 = C19 + os tres consertos (rt20, nvidiafork20, cache copiado da C19) = a base do jogador depois de duas
   runs limpas; H99 mede a linha dos buffers na placa (VICTORY_CARD_BUFFERS_MIN_KB=1024) nela.
 
+## H100 - A C22 (C19 + OS TRES CONSERTOS DA QUEDA): 23,5-23,7, ZERO FALHAS (01/12 02:21)
+- H100 (run 20261201-022112; nvidiafork20, ramo local/nvidia-rt20 = rt17 + a216d59a2 2387c491b 558872b4a; DLSS Quality
+  sem FG, 12 fios; porta a 15%): 23,5 de mediana (tabela por quadro 23,7), 259 s de mundo, ZERO falhas, guarda sem um
+  aviso, fila de PSOs pico 0 (cache de 22,1 GB copiado da C19: 25.985 shaders ja' prontos em 6,6 s). Por faixa:
+  29,9 / 23,7 / 20,7; preparo 20,9 ms, copias 9,3, volta 8,2 (H92 = C19: 29,9 / 24,9 / 21,7; 24,3; preparo 21,0, copias 9,7).
+  Os consertos nao custam nada medivel (um Arc a mais por copia de textura).
+- Lancadores prontos: JOGAR-C22.bat -> tools\jogar-c22.ps1 (o mesmo ambiente da H85 + menu F1 + tela cheia +
+  KEEP_SHOWN=2 + LIST_TAIL=512, cache D:ictory-data\cache-nvidia-fork20). JOGAR.bat so' troca depois da segunda run
+  limpa (H101). A placa no fim: 14.196 MB em uso de 14.622; buffers 5.583 MB; 114.816 texturas soltas por ociosidade.
+
 ## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
