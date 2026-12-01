@@ -1581,9 +1581,9 @@ impl Lanes {
                      turned away for staging room; {} requests still waiting; the longest from a submit to its status entry 0.0 ms \
                      (VICTORY_DSTORAGE_STATS)",
                     secs,
-                    *requests,
-                    *bytes as f64 / 1e6,
-                    *bytes as f64 / secs / 1e6,
+                    requests,
+                    bytes as f64 / 1e6,
+                    bytes as f64 / secs / 1e6,
                     busy.as_secs_f64() * 1e3,
                     busy.as_secs_f64() / secs,
                     reading * 1e3,
