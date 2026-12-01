@@ -54,7 +54,9 @@ Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RT
 | Censo da placa por pipeline | run com `-Switches "...;VICTORY_CARD_METER_PIPELINES=1"` (medidor custa ~30% do fps: run de medição) e `python tools\cardpipes.py <run>` — ms por quadro, ligações por quadro e µs por ligação de cada pipeline, e o histograma por custo de cada ligação |
 | Quem gasta o CPU | `python tools\procs.py --out runs\<run>\procs.csv --segundos 320` (por processo: total, kernel, interrupção, DPC e os processos que mais cresceram) e `python tools\threads.py --pid <victory.exe> --segundos 280 --out runs\<run>\threads.csv` (tempo de **CPU** por fio, com o nome dos fios nossos: `victory-submit`, `victory-list-N`, `victory-relay`…; tempo de CPU não muda com preempção) |
 | Árvore nova no pipeline | `python tools\add_tree.py <nova> <origem> <pasta da worktree> <pasta do target> <cache> "<comentário 1>" ...` — clona a entrada da origem (regra 26: cópia, âncoras contadas, grava no fim) e põe o nome nas cinco listas |
-| Lançadores do jogador | `JOGAR-C11.bat` (base oficial), `JOGAR-C12.bat` e `JOGAR-C13.bat` (candidatas; `tools\jogar-c1N.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo) |
+| Lançadores do jogador | `JOGAR-C11.bat` (base oficial), `JOGAR-C12.bat`, `JOGAR-C13.bat` e `JOGAR-C14.bat` (candidatas; `tools\jogar-c1N.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo). A melhor medida em 30/11 é a C14 (20,8 com o PC quieto) |
+| Porta de máquina quieta | `python tools\quietgate.py --max-fora 20 --espera 1500` antes de lançar — só devolve 0 quando uma amostra de 10 s mostra ≤ 20% do PC ocupado fora do nosso processo (em 30/11 as mesmas árvores fizeram 19–20,8 com 22–26% e 17,7–17,9 com 40–42%: o Chrome do jogador decide mais que a mudança testada) |
+| Rastro de comandos numa quebra | `-Switches "...;VICTORY_LIST_TAIL=512"`: o `fail()` imprime os últimos comandos traduzidos de cada fio; minidump em `<target>\diag\crash-<pid>.dmp`, pilhas com `cdb -z <dmp> -y <pasta do pdb> -c ".lines; ~*kn 40; q"` e `tools\dumpthreads.py` / `threadwith.py` / `framefind.py` |
 | Amostrador do sistema | `sysmon.ps1` → `runs\<run>\sys.csv` (CPU, RAM, GPU, VRAM a cada 2 s) |
 | Histórico | `runs\history.csv`, uma pasta por run em `runs\` |
 | Pipelines pulados em toda run | `skip_pipelines.txt` (hash + evidência por linha) |
@@ -240,7 +242,8 @@ As marcadas **[guarda]** são conferidas pelo `pipeline.ps1`, que recusa a run s
     24–44% em **toda** run do dia; às 18:36, com o jogo **fechado**, o processo de GPU do Chrome do jogador
     (aba pesada) media 45% do PC (`tools\procs.py`). O jogo roda em `BelowNormal`: perde núcleos (e VRAM) para
     ele. `tools\runcheck.py` imprime "FORA DO JOGO"; acima de 30% a run não se compara com uma limpa. Fechar a
-    aba é decisão do jogador (regra 9) — pedir, não fazer. Dentro do jogo, tempo de CPU por fio
+    aba é decisão do jogador (regra 9) — pedir, não fazer. Antes de uma run que vai ser comparada, passar pela
+    porta `tools\quietgate.py`. Dentro do jogo, tempo de CPU por fio
     (`tools\threads.py`) separa trabalho real de preempção: o fio que submete gasta ~22 ms de CPU num preparo de
     ~27 ms de relógio.
 32. **Arquivos LF são editados em modo binário.** `docs\HIPOTESES.md` é LF; a ferramenta de edição do agente
@@ -285,6 +288,13 @@ Substitui a decisao de 26/11 no que diz respeito a BASE DE JOGO. As demais regra
   tres padroes que o #4138 virou DESLIGADOS (`VICTORY_SWEEP_AHEAD=0;VICTORY_REAPER=0;VICTORY_ASYNC_SWEEP=0` - com
   eles ligados, como o fork entrega, a mesma arvore faz 17,6: fios de fundo num CPU de 6 nucleos): 19,1/19,6
   (H56/H57). `JOGAR-C12.bat` e `JOGAR-C13.bat` abrem cada uma (`tools\jogar-c12.ps1`, `tools\jogar-c13.ps1`).
+- ATUALIZACAO 30/11 a noite: C14 = arvore `nvidiafork12` (wt-nvidia-fork12, ramo `local/nvidia-rt12`) = C13 + PR #4493
+  (textura vigiada sem escrita conferida a cada 64 quadros em vez de 8): 20,8 com o PC quieto (run 202907), preparo
+  23,2 ms, 0 falhas em 3 runs - `JOGAR-C14.bat`. C15 = `nvidiafork13` (`local/nvidia-rt13`) = C14 + commit 57cde419c
+  do PR #4553 (streaming do DirectStorage sem esperar mapeamento): paginas nao mapeadas -33%, 20,5 sob carga pesada,
+  MAS 1 quebra em 3 runs ("a host command list did not close", 0x80070057, run 205653) - EM OBSERVACAO, fora do
+  launcher. C16 = `nvidiafork14` (`local/nvidia-rt14`) = C15 + PR #4242 + #4454: neutra (so' recusa 512 buffers
+  pequenos), nao adotada.
 - O que o fork tem e a CoolFox nao tem: maquinaria de submissao ~4x mais barata, texturas virtuais do titulo
   carregando por inteiro, teto de 30 fps do titulo tiravel (`VICTORY_TITLE_FPS`), menu F1, DLSS/FG (opt-in).
 - O que a CoolFox tem e o fork precisa receber (porta a mao, uma por run): sala na placa para arenas do RT com

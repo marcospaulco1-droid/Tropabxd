@@ -114,3 +114,36 @@ VICTORY_POOL_SMALL=1;VICTORY_WATER_LIGHT=1;VICTORY_SAMPLED_EVICT=0;VICTORY_LEVEL
 VICTORY_TEXTURE_ROOM_PERCENT=86;VICTORY_LEAVE_OUT=none;VICTORY_SWEEP_AHEAD=0;VICTORY_REAPER=0;
 VICTORY_ASYNC_SWEEP=0`. Draws dropped in the world: 0 (draws or dispatches) in every sample; PSOs refused by the
 host: 0; device removed: none.
+
+## J) #4493, #4242 and the DirectStorage streaming commit (57cde419c of #4553) on the same six-core PC
+
+**#4493 (a guarded texture with no seen write hashed every 64th frame) is worth its claim here.** "texture
+refreshes per frame, all threads" 7.2-8.1 to 2.4-3.1 ms; the submitting thread's preparing 29.3 to 23.2 ms over the
+world (33.6-34.8 to 29.0-30.9 in the heavy window); the landing thread 14.8-16.9 to 12.7-13.4 ms; median 19.6 to
+20.8 fps with the rest of the PC as quiet (22 % against 26 % busy outside the game); flickering frames on the
+screen recording 5 of 182 against 3 of 165; no failure in three runs.
+
+**#4242 (card copies stop at the texture queue's line) does nothing for textures here.** With the line at 86 %
+copies are admitted up to 12,705 MB of a 14,773 MB budget, but the 4.48 GB of copies were made before the card got
+there: by the end 512 buffers of 64 KiB (84 MB) had been turned down ("no card copy for a title buffer"), the card
+still held 4,478 MB of copies, and 6,874 textures were waiting. The frame did not change (17.8 against 17.9 under
+the same load outside the game); no draw dropped, the image whole. It guards the frame generator's room; it does
+not give textures room.
+
+**57cde419c (DirectStorage reads into views kept in the runtime's books):** textures "passed over unmapped" fell by
+a third from the 30th second on (at 40 s: 20.3k against 31.5k; at 120 s: 26.6k against 38.7k) while "uploaded so
+far" stayed the same - the memory arrives sooner, the queue's rate does not rise. Under a heavy load outside the
+game (42 % of the PC) the tree with it made 20.5 where the tree without it made 17.9 and the one without #4493
+17.7, with the card's time 41.1 against 45.0 ms in the heavy window. **One failure in three runs with it**: at 106 s
+"host GPU failure: a host command list did not close (0x80070057): a command recorded into it was invalid" (run
+205653, `crash-14268.dmp`; the lines before it: "a buffer's host copy is in the card's memory
+start=0xd0d400000 len=1206352" and "a texture already on the card is brought up to date although the card has no
+room for new ones so_far=25000 slot=90074"). The tree without the commit: no failure in three runs here, and
+twenty in a row on the trees before it. The dump does not symbolize the thread that closed the list; a rerun with
+our list tail (`VICTORY_LIST_TAIL=512`) did not fail. We are watching it; with a diagnostics build,
+`VICTORY_D3D12_DEBUG=1` on that path names the command.
+
+For the P0 document of #4553: our numbers agree with it - "refreshes 9.2-14.7 ms in 37-44 flushes of 6.7-9.5k
+tells a frame, 83-87 % of them known to copy nothing", the card idle behind the submitting thread (5-7 ms a frame
+when the rest of the PC is quiet), and on six cores the translating threads (1.8-1.9 processors) compete with the
+title's. `VICTORY_D3D12_BACKGROUND=0` is refused by the runtime here (`ok=false`).

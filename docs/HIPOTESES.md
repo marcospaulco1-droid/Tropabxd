@@ -2190,7 +2190,44 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - E' a explicacao da H52 (o teto das copias por CARD_BUFFERS_MB nao moveu a fila: as copias nao obedeciam a linha) e
   da placa a 98,6% com 3,8-4,4 GB de copias e 5-9 mil texturas esperando. Criterio na nota da H69.
 
-## A PAREDE HOJE (C13, H57-H63; medianas por quadro) E O CAMINHO PARA 60
+## H69 - C16 COM O PC QUIETO NO INICIO (run 20261130-204911, zero falhas, 260 s; Chrome a 39% durante): NEUTRA
+- 17,8 (C14 e C13 na mesma carga: 17,9 e 17,7; a C15 20,5). O mecanismo engatou: "no card copy for a title buffer
+  of 64 KiB: the card has 14.531 MB in use of a budget of 14.773 MB and a copy is made up to 12.705 MB; ... 512
+  buffers turned down so far (84 MB)" (78 linhas). Mas so' recusa os buffers PEQUENOS que chegam depois que a placa
+  ja' passou da linha: as copias grandes (4,48 GB) foram feitas antes. Texturas esperando no fim 6.874; gemeos
+  "before" 197 MB (novos). Imagem intacta na folha (escritorio, rostos, praia, barco), 0 draws descartados.
+  NAO ADOTADA: nao libera sala para textura e acrescenta o risco de buffer sem copia. O PR serve para guardar a
+  sala da geracao de quadros, nao para dar sala as texturas.
+
+## H70 - A C15 COM O PC QUIETO (run 20261130-205653): QUEBROU AOS 106 s
+- "VIctory: host GPU failure: a host command list did not close (Parametro incorreto. (0x80070057)): a command
+  recorded into it was invalid" no quadro 2939 (praia/cutscene), depois de 20+ runs sem falha em C12/C13/C14. E' a
+  classe da falha consertada na C12 (lista com comando invalido). Minidump target-nvidia-fork13\diag\crash-14268.dmp:
+  nenhuma thread simboliza o fechamento (tools\threadwith.py, framefind.py, dumpthreads.py). Linhas anteriores:
+  "a buffer's host copy is in the card's memory start=0xd0d400000 len=1206352" e "a texture already on the card is
+  brought up to date although the card has no room for new ones". A C15 so' difere da C14 pelo commit de
+  streaming (vistas "soft" do DirectStorage; fio novo "victory-soft-views").
+- CONTA: C15 1 falha em 3 runs (H68 limpa, H70 falha, H71 limpa); C14 0 em 3; C13 0 em 9. A C15/C16 FICAM FORA do
+  launcher ate a causa aparecer. Proxima: repetir a C15 com VICTORY_LIST_TAIL=512 (o fail() imprime os ultimos
+  comandos de cada fio).
+
+## H71 - REPETICAO DA C15 COM O RASTRO (run 20261130-210420, zero falhas, 263 s; Chrome a 38%): NAO REPRODUZIU
+- 17,9 com carga pesada; 0 "host GPU failure". O rastro so' imprime quando falha. A C15 fica em OBSERVACAO.
+
+## RESUMO DA NOITE (30/11, 19:00-21:10): C14 E' A CANDIDATA SEGURA; C15 EM OBSERVACAO; C16 FORA
+- C11 17,5 -> C12 18,3 (media de 4) -> C13 19,1 / 19,2 / 19,6 -> C14 20,8 (H67, PC quieto). Sob carga pesada
+  (~40% do PC fora do jogo): C13 17,7; C14 17,9-18,1; C15 20,5 (1 amostra); C16 17,8.
+- O que cada peça trouxe: padroes do #4138 desligados (+1 fps; fios de fundo em CPU de 6 nucleos); PR #4493
+  (+1,2 fps: refresco de texturas 7,4 -> 2,4 ms, preparo 29,3 -> 23,2); streaming do DirectStorage (57cde419c):
+  paginas nao mapeadas -33%, fps provavelmente melhor sob carga, 1 quebra em 3; PR #4242: nada para texturas.
+- Do jogador: "texturas que carregam durante algumas cutscenes e nao terminam antes do fim": melhorou com o
+  streaming (a memoria chega antes) mas o ENVIO nao sobe - a fila e' limitada pela sala na placa (14,5 de 14,8 GB)
+  e pelo proprio jogo; nenhum dos tres switches testados (sala 94, niveis por demanda, copias na linha) resolveu.
+- "Chegar a 60 fps hoje": nao. As tres paredes medidas hoje - o refresco das copias dos buffers no fio que submete
+  (9-15 ms; o P0 do fork, com plano de semanas), a placa (43-95 ms por quadro, 1.370 ligacoes por quadro sem
+  passe dominante) e o CPU de 6 nucleos (250 ms de tempo de CPU por quadro na camada) - nenhuma e' troca de switch.
+
+## A PAREDE HOJE (C14, H57-H71; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
   40-44 ms por quadro em ~225 listas, 95% ocupada. 19,1-19,6 fps (H56/H57). A C12 fazia 17,9-18,8; a C11 17,5.
