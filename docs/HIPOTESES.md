@@ -2741,6 +2741,23 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   #4768 conflitou com o #4827 - mesma ideia em duas versoes - e ficou so' a assinatura de closure dele; a reserva e' a do
   #4827, que admite uploads em faixas livres): H138 em voo.
 
+## H138 / H139 - OS PRs DE TEXTURA NAO MEXEM NOS CONTADORES; A LINHA DE SALA EM 97% MEXE (01/12 08:04-08:22)
+- H138 (run 20261201-080449; C23 = C22 + #4827 #4768 #4756 #4206 com VICTORY_TEXTURE_FAST_QUEUE=1 e VICTORY_FILL_AHEAD=1;
+  configuracao do jogador sem FG; 30% de carga fora): 25,0 fps. Esperando sala 3.381 (H135: 3.398), neutras 70.016
+  (64.097), soltas 117.952 (107.396), feitas pequenas 37.240 (25.479). NEUTRA/REFUTADA como esta': a fila nao e' o
+  limite, a linha e'.
+- H139 (run 20261201-081440; C22 + VICTORY_TEXTURE_ROOM_PERCENT=97; 32% de carga fora): 25,8 fps (H135: 26,3 com 28%).
+  A FILA PASSA A TER SALA: "13.700 MB against a line of 14.193 MB: room" (H135: "14.039 against 12.554: no room").
+  Esperando sala 1.403 (-59%); soltas 102.154 (-5%); neutras 64.987 (igual); feitas pequenas 30.369 (+19%); VRAM
+  mediana 14.890 MiB (max 15.583; H135: 14.316 / 15.070); faltas de pagina/s mediana 115.179 (H135: 137.026; H136:
+  161.473 - sao do jogo, nao thrash; H98 com thrash dava 7,9 fps); faixas 30,0 / 23,8 / 25,7. CONFIRMADA para a espera
+  de sala; a linha sobe para o launcher.
+- O QUE ISTO DIZ: as duas queixas do jogador sao duas filas diferentes. "Textura carregando na cutscene" = ranhuras
+  esperando SALA (a linha) -> a linha em 97% corta 59%. "Pisca e volta" = copia solta pela varredura e refeita (neutra
+  por um quadro) -> a varredura persegue um alve (linha - 5%) que o resto da placa torna impossivel: solta 100 mil por
+  run sempre. Nao ha linha que conserte isso numa placa de 16 GB com 12,8 GB usados pelo resto.
+- C24 (nvidiafork22 = C23 + #4771 #4394 #4807 #4775-alias #4576 #4571; #4532 e #4527 conflitaram, fora): H140 em voo.
+
 ## A PAREDE HOJE (C22, H57-H114; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
