@@ -2402,6 +2402,19 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   geral (barco, personagens pequenos) o rosto e' pequeno por causa da cena de 960p e do monitor 1080p - nao e'
   defeito de textura. O modo 4K (cena 1440p) e' o mais nitido e custa ~1 fps.
 
+## H91 / H92 - OS 12 FIOS DO CPU E O NUCLEO SO' PARA O FIO QUE SUBMETE (00:30; "QUALIDADE SEM FG": DLSS Quality, sem geracao)
+- H92 (run 20261201-003404; C19, -ReserveThreads 0, KEEP_SHOWN=2, tela cheia; zero falhas): 24,3 FPS NATIVOS - o melhor
+  numero de run inteira ate' aqui (H84, a mesma sem KEEP_SHOWN e com 10 fios: 22,5). Por faixa: 29,9 / 24,9 / 21,7 /
+  21,1. Quadro 41 ms; copia de volta 7 ms. E' o caso do launcher do jogador (12 fios, sem mascara): com DLSS Quality
+  e sem FG ele esta' perto de 24, nao de 22.
+- H91 (run 20261201-003035; o mesmo + VICTORY_SUBMIT_CORE_ALONE=1 + VICTORY_WAIT_SPIN=500): CAIU aos 133 s ("a host
+  command list did not close") e antes disso ja' ia pior nas faixas pesadas (20,5 / 13,8). FORA: o nucleo so' para o
+  fio que submete rouba dos outros cinco num CPU de 6.
+- A QUEDA "a host command list did not close (0x80070057)" JA SAO TRES em ~70 runs (H70: C15, 106 s; H83: C19 1080p,
+  112 s; H91: C19 + nucleo so', 133 s) - sempre no comeco do segundo minuto de mundo; ~5% por run, configuracoes
+  diferentes. O launcher passa a ligar VICTORY_LIST_TAIL=512 (o fail() imprime os ultimos comandos de cada fio) e
+  as runs do pipeline tambem, para a proxima queda nomear o comando.
+
 ## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz

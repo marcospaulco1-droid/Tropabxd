@@ -70,6 +70,11 @@ if ($Janela) { $env:VICTORY_FULLSCREEN = '0' } else { $env:VICTORY_FULLSCREEN = 
 # neutra caíram de 173.974 para 64.584-73.587 por run (-57%), zero falhas em tres runs.
 $env:VICTORY_KEEP_SHOWN = '2'
 
+# Rastro dos ultimos comandos traduzidos de cada fio (nosso): se o jogo cair com "a host command list did not
+# close" (3 vezes em ~70 runs hoje, entre 106 e 133 s de mundo), o log diz quais foram os ultimos comandos do fio
+# que falhou - sem isto o dump nao nomeia o comando. Custo: uma escrita por comando numa memoria por fio.
+$env:VICTORY_LIST_TAIL = '512'
+
 # Sem TERM de shell Unix (a regra 7b: ANSI quebra o analyze)
 Remove-Item Env:TERM -ErrorAction SilentlyContinue
 $env:NO_COLOR = '1'
