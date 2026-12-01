@@ -2666,6 +2666,35 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - PROXIMO (H118+): VICTORY_HOST_TAIL=96 (commit 0b208e131) - o rastro dos comandos NOSSOS na lista (barreiras com
   estados e recursos, copias com os dois recursos), impresso no fail() do Close.
 
+## H118 - H124 - O RASTRO DOS COMANDOS NOSSOS (VICTORY_HOST_TAIL) E A CAUSA DA QUEDA: A COPY PARA A GEMEA BC7 (01/12 05:45-06:25)
+- C22 @ 0b208e131 / e3e48c853: VICTORY_HOST_TAIL=96 guarda, por fio, os ultimos comandos NOSSOS na lista anfitra
+  (barreiras com estados e recursos, copias com os dois recursos e subrecursos, marcas por passo do close) e o fail() do
+  Close os imprime. H118, H119, H120, H121, H123, H124: limpas (21,0-23,2 no modo 4K). H122 (run 20261201-060041):
+  PROCESSO_SAIU aos 112 s com o rastro - a primeira vez que se ve o que a lista recusada CONTENHA:
+    - 9 copias de zeros (buffer de 32 MB -> destino 256x256, 9 niveis, BC3 f78, sub 0-8): validas;
+    - 2 transicoes no destino (COPY_DEST -> COPY_SOURCE -> COPY_DEST): validas;
+    - 9 copias do titulo (destino 256x256/9 f78 sub k <- origem 2048x2048/12 f78 sub k+3): validas;
+    - 7 COPIAS PARA A GEMEA: gemea 256x256, 7 niveis, f98 (BC7) sub k <- origem BC3 sub k+3  <-- O COMANDO;
+    - um 'uav all' (o barrier groups do titulo) e o Close.
+- A SONDA (runs/state/closeprobe) fechou: U1 gemea BC7 <- BC3 (7 copias) = 0x80070057; U2 os zeros = S_OK; U3 a lista
+  inteira do rastro = 0x80070057. A regra "elemento de mesmo tamanho passa" (K1: BC3 <- RGBA32) vale entre comprimido
+  e nao comprimido, NAO entre dois formatos de bloco diferentes (BC7 x BC3, ambos de 16 B). O proprio fork descreve o caso
+  no comentario de placed_twins ("o titulo copia blocos comprimidos por uma textura de outro formato de bloco: uma BC7
+  de 9 niveis sobre a mesma memoria que o rosto amostra - no console sao os mesmos bytes") e grava a copia direta.
+- POR QUE INTERMITENTE: a gemea so' existe se a visao BC7 foi feita ANTES da copia (placed_twins: "made for views
+  placed where title texture this lies, before the host copied into this"). Quando a visao ainda nao existe, nao ha
+  copia para a gemea e a lista fecha. Da' 1 em 5 runs; com o debug layer a gravacao e' lenta e a ordem muda.
+- Descartados no caminho, todos com evidencia: fechamento duplo (E_FAIL), reset do alocador enquanto grava (ignorado),
+  reset enquanto a GPU executa (aceito), recurso destruido antes do Close (S_OK), lista vazia ou so' com UAV (S_OK),
+  corrida de traducao/detach/drop/reset (detector calado na queda, H117), copia de leitura de volta (0 made=Err).
+- O CONSERTO (commit 7eaedc552, + contador 17f06a2a1): quando o formato da gemea difere do da origem, a copia vai por
+  um buffer da placa - origem -> buffer (footprint da origem) -> gemea (footprint da gemea), com as barreiras do buffer
+  (COPY_DEST -> COPY_SOURCE -> COMMON); o buffer e' feito na hora e a lista o guarda ate' o reset. VERIFICADO NA SONDA
+  (V1/V2): Close S_OK e 65.536 bytes lidos de volta da gemea BC7 iguais aos da origem BC3. E' o mesmo recurso que o fork
+  usa para os planos de estencil (record_twin_copy, 'through').
+- VALIDACAO (H125+): modo 4K, 170 s, sem debug layer; CRITERIO: a linha "a copy into a placed twin of another format
+  goes through a buffer" em toda run e zero quedas em 10 (antes: 4 quedas em 25 runs hoje).
+
 ## A PAREDE HOJE (C22, H57-H114; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
