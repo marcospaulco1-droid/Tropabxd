@@ -31,11 +31,15 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::shadow::{CardSpan, Shadow};
 
-/// The smallest copy (bytes) taken this way, if on.
+/// The smallest copy (bytes) taken this way, if on (`VICTORY_LAZY_COMPARE_MB`;
+/// 64 when unset, `0` turns it off).
 pub(super) fn min() -> Option<u64> {
     static MIN: OnceLock<Option<u64>> = OnceLock::new();
     *MIN.get_or_init(|| {
-        let mb = std::env::var("VICTORY_LAZY_COMPARE_MB").ok()?.trim().parse::<u64>().ok().filter(|&mb| mb > 0)?;
+        let mb = match std::env::var("VICTORY_LAZY_COMPARE_MB") {
+            Ok(v) => v.trim().parse::<u64>().ok().filter(|&mb| mb > 0)?,
+            Err(_) => 64,
+        };
         tracing::info!(
             mb,
             hot = hot_life(),
@@ -59,7 +63,7 @@ fn sweep_len() -> usize {
 
 /// Whether what flights may write of such a copy counts, for the steps that
 /// wait for flights or are done on the card in their order, as only its
-/// pieces written lately (`VICTORY_LAZY_NARROW=1`, with
+/// pieces written lately (`VICTORY_LAZY_NARROW`, on, `0` turns it off; with
 /// `VICTORY_LAZY_COMPARE_MB`). The skinning passes declare the whole
 /// constants heap written; every constant read of it then waited or was
 /// done on the card (5.5 ms a frame of planning on the submitting thread).
@@ -68,7 +72,7 @@ fn sweep_len() -> usize {
 pub(super) fn narrow() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = min().is_some() && std::env::var_os("VICTORY_LAZY_NARROW").is_some_and(|v| v == "1");
+        let on = min().is_some() && std::env::var_os("VICTORY_LAZY_NARROW").is_none_or(|v| v != "0");
         if on {
             tracing::info!("flights' writes to big card copies count only where written lately (VICTORY_LAZY_NARROW)");
         }
