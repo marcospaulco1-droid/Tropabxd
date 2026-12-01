@@ -2257,7 +2257,7 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 
 ## H73 - VICTORY_WAIT_SPIN=500 NA C14 (run 20261130-213702, zero falhas, 264 s; carga externa 33%): NAO CONFIRMADA
 - 19,3 (por faixa 24,0 / 18,9 / 17,1) contra 20,8 da H67 (25,7 / 19,2 / 20,2) - a carga externa era maior (33%
-  contra 26%) e a faixa pesada tinha 18 amostras contra 24; mesmo assim nao ha sinal do +0,6-0,9 que o fork medeu
+  contra 26%) e a faixa pesada tinha 18 amostras contra 24; mesmo assim nao ha sinal do +0,6-0,9 que o fork mediu
   no laptop de 8 nucleos com SUBMIT_CORE_ALONE. Fora do launcher. Com isso acabam, por hoje, os switches com
   fundamento medido: a base oficial segue a C14 do jeito que esta'.
 
