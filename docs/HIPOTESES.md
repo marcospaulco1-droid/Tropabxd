@@ -2556,7 +2556,21 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   voltar: debug layer em build diag, no modo 4K; ou VICTORY_COPY_OVER_TITLE=0 numa run (desliga o envio antes da copia: se
   a queda sumir, e' ele). Hoje: 2 quedas em 13 runs (H93 e H96); 3 runs limpas com as guardas todas (H102, H103 e a H94).
 
-## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
+## A PAREDE HOJE (C22, H57-H103; medianas por quadro) E O CAMINHO PARA 60
+  TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
+  sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
+  ja' e' teto de 47 fps por quadro, com tudo o resto de graca) + copias 8,8-9,7 (dentro do preparo: o refresco das
+  copias dos buffers, 83-87% dele copiando nada - o P0 do fork) + espera de GPU 2,3-2,6 + copia de volta 7,4-8,7 (fio do
+  lado) + resto 7,6-10,3 (o proprio jogo). 23,5-25,0 fps. No modo 4K a placa faz 40-45 ms por quadro (H58): 19,8-22,3.
+  Para 16,7 ms o preparo teria de cair de 21 para menos de 9 e a placa (no 4K) ficar 3x mais rapida.
+  O QUE JA FOI MEDIDO CONTRA CADA PAREDE, HOJE: preparo - nucleo so' para o fio que submete + WAIT_SPIN (H91: caiu e
+  rodou pior, 20,5/13,8 nas faixas pesadas); seis PRs de refresco do fork (H72, C17: neutros, 9,3 -> 9,4 ms); dez PRs
+  variados (H88, C20: neutros); PRs do tradutor (H94, C21: 24,7, neutros no modo DLSS - limite e' o CPU); sala da placa
+  (H98 7,9; H99 13,4: pioram). Nada que seja switch ou PR pronto muda o preparo. O fork (o proprio autor, 5090) tem o
+  mesmo preparo como P0 e "two frames in flight" como unica alavanca para 15 fps.
+  Logo: 60 fps NATIVOS com tudo ligado nao e' alcancavel hoje nem por switch nem por PR disponivel; e' trabalho de
+  codigo no refresco das copias (o P0). Cada ganho medido aqui: C11 17,5 -> C19/C22 ~23,5-25 no modo DLSS Quality.
+
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
   40-44 ms por quadro em ~225 listas, 95% ocupada. 19,1-19,6 fps (H56/H57). A C12 fazia 17,9-18,8; a C11 17,5.
