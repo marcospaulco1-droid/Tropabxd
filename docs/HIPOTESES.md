@@ -2527,6 +2527,20 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - Fora das copias, os candidatos na lista que recusou: o grupo de barreira (barrier_groups com grupos nulos = barreira
   global) e o SetDescriptorHeaps.
 
+## H97 - A CONFERENCIA `alike` PEGOU 22 COPIAS - E ESSAS O HOST ACEITA (01/12 02:58)
+- H97 (run 20261201-025855; C22 + a conferencia `alike` 5b4f93e6b; modo 4K, 12 fios; PC com 30% fora): 19,1 de mediana,
+  300 s sem queda. Mas nao e' amostra limpa: a conferencia deixou 22 copias de fora. O que elas sao (todas as runs as tem,
+  e nenhuma caiu por elas): um atlas 5808x5808 BC1 recebendo o subrecurso 0 de uma origem 330x330 R32G32_UINT (a cada
+  30-60 s: os "baked decorations" do comentario de list.rs); um 2048x2048 BC3 de 12 niveis recebendo nivel a nivel de uma
+  512x512 R32G32B32A32 de 10 niveis; um 2560x1440 R10G10B10A2 <- 2560x1440 de outro formato. Ou seja: o runtime ACEITA
+  copia INTEIRA (sem caixa) entre subrecursos de outra extensao e formato - so' recusa caixa alem da borda. Logo
+  "extensao diferente" nao e' motivo para descartar: o `alike` volta a ser so' aviso (commit 8ce93692c), e a H96 nao
+  caiu por isso.
+- A lista que recusou (H93, H96) so' tem copias do bake que passam por tudo - e uma copia NOSSA escondida: dentro da
+  traducao da primeira CopyTextureRegion do titulo, `crate::texture::upload(list, dst.resource, to)` (VICTORY_COPY_OVER_TITLE)
+  grava as copias do staging para a copia na placa, por nivel, em `staging.first - level0 + i`, sem olhar a copia como ela
+  esta' agora (uma refeita PEQUENA por falta de sala tem menos niveis) nem os bytes do buffer de envio. Guarda: H102.
+
 ## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
