@@ -2718,15 +2718,14 @@ pub(crate) fn room_for_first_upload(memory: Option<[u64; 4]>, reserve: u64) -> b
         free_blocks,
         // Only looked at over budget (issue #1496); reuses `widest_cached` if
         // `dynamic_reserve_refuses` already queried it.
-        if memory.is_some_and(|[budget, used, ..]| used >= budget) { widest_free() } else { 0 },
+        |bytes| widest_free() >= bytes,
     );
     FIRST_UPLOAD_REASONS[why as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     why == FirstUpload::Allow
 }
 
 /// Why a slot that has never had a host texture was refused or admitted just
-/// over the room line. The order is the order of the checks in
-/// [`room_for_first_upload`], so a log can say which bound held it back.
+/// over the room line. Each variant gives the bound reported in the frame-rate log.
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -2741,12 +2740,17 @@ pub(crate) enum FirstUpload {
     /// The title's whole card use, including render targets and buffer
     /// copies, plus this upload, reached the card's budget.
     WholeCard,
+    /// The moving host-copy cap that leaves room for other card allocations.
+    DynamicReserve,
 }
 
 /// Counters for the first-upload decisions since the last frame-rate line.
 #[cfg(windows)]
-pub(crate) static FIRST_UPLOAD_REASONS: [std::sync::atomic::AtomicU64; 6] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+const FIRST_UPLOAD_REASON_COUNT: usize = FirstUpload::DynamicReserve as usize + 1;
+
+#[cfg(windows)]
+static FIRST_UPLOAD_REASONS: [std::sync::atomic::AtomicU64; FIRST_UPLOAD_REASON_COUNT] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; FIRST_UPLOAD_REASON_COUNT];
 
 /// The decision [`room_for_first_upload`] makes, with every input passed in
 /// so it can be replayed against a log line in a test.
@@ -2761,7 +2765,7 @@ fn first_upload_decision(
     filled: u64,
     _counted: u64,
     free_blocks: u64,
-    widest_free: u64,
+    fits_free_range: impl FnOnce(u64) -> bool,
 ) -> FirstUpload {
     if room_ok {
         return FirstUpload::Allow;
@@ -2803,11 +2807,12 @@ fn first_upload_decision(
     // 14,767 MiB budget with 16 MiB "free": each small first upload fit that
     // sum and was allowed (71,820, none refused at the whole card), though
     // one that finds no usable range makes the pool ask for a new block. So
-    // over budget an upload must fit in a free range that exists now
-    // (`widest_free`).
+    // over budget an upload must fit in a free range that exists now.
+    // Probe the pool only if the range can change the decision.
     let new_card_bytes = reserve.saturating_sub(free_blocks);
-    let needs_new_block = new_card_bytes > 0 || reserve > widest_free;
-    if needs_new_block && used.saturating_add(new_card_bytes) >= budget {
+    if used.saturating_add(new_card_bytes) >= budget
+        && (new_card_bytes != 0 || (reserve != 0 && !fits_free_range(reserve)))
+    {
         return FirstUpload::WholeCard;
     }
     FirstUpload::Allow
@@ -2849,14 +2854,9 @@ fn first_upload_headroom_from(
 
 /// Takes the first-upload decision counters for the frame-rate line.
 #[cfg(windows)]
-pub(crate) fn first_upload_reasons() -> [u64; 6] {
+pub(crate) fn first_upload_reasons() -> [u64; FIRST_UPLOAD_REASON_COUNT] {
     use std::sync::atomic::Ordering::Relaxed;
-    FIRST_UPLOAD_REASONS
-        .iter()
-        .map(|c| c.swap(0, Relaxed))
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap()
+    FIRST_UPLOAD_REASONS.each_ref().map(|count| count.swap(0, Relaxed))
 }
 
 /// The bytes of the card's memory the texture queue leaves free for
@@ -8581,7 +8581,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted,
                 blocks,
-                blocks
+                |bytes| blocks >= bytes
             ),
             super::FirstUpload::Allow
         );
@@ -8623,7 +8623,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted_old,
                 blocks,
-                blocks
+                |bytes| blocks >= bytes
             ),
             super::FirstUpload::Allow
         );
@@ -8637,7 +8637,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted_new,
                 blocks,
-                blocks
+                |bytes| blocks >= bytes
             ),
             super::FirstUpload::Allow
         );
@@ -8655,7 +8655,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted_new,
                 blocks,
-                blocks
+                |bytes| blocks >= bytes
             ),
             super::FirstUpload::WholeCard
         );
@@ -8687,7 +8687,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 counted,
                 free_blocks,
-                free_blocks
+                |bytes| free_blocks >= bytes
             ),
             super::FirstUpload::Allow
         );
@@ -8726,7 +8726,7 @@ float4 lit() : SV_Target { return 1.0; }
                 filled,
                 0,
                 free_blocks,
-                widest,
+                |bytes| widest >= bytes
             )
         };
         assert_eq!(decide(64 << 10), super::FirstUpload::WholeCard);
@@ -8761,12 +8761,34 @@ float4 lit() : SV_Target { return 1.0; }
         let free = 10 * MIB;
         let filled = 100 * MIB;
         let decide = |bytes, widest| {
-            super::first_upload_decision(memory, bytes, false, false, 128, filled, 0, free, widest)
+            super::first_upload_decision(memory, bytes, false, false, 128, filled, 0, free, |bytes| widest >= bytes)
         };
         assert_eq!(decide(free, free), super::FirstUpload::Allow);
         assert_eq!(decide(free + 1, free), super::FirstUpload::WholeCard);
         let cap = super::first_upload_headroom_from(memory, 128, filled, free);
         assert_eq!(cap, free, "the pass still has to charge the accepted upload");
+    }
+
+    #[test]
+    fn first_upload_only_probes_texture_ranges_when_reusing_a_block_can_help() {
+        let at_budget = Some([1024 << 20, 1024 << 20, 0, 0]);
+        let free = 1 << 20;
+        let unused = |_| panic!("the result is known before looking at the texture pool");
+        assert_eq!(
+            super::first_upload_decision(at_budget, free, true, false, 128, 0, 0, free, unused),
+            super::FirstUpload::Allow
+        );
+        assert_eq!(
+            super::first_upload_decision(at_budget, free + 1, false, false, 128, 0, 0, free, unused),
+            super::FirstUpload::WholeCard
+        );
+        assert_eq!(
+            super::first_upload_decision(at_budget, free, false, false, 128, 0, 0, free, |bytes| {
+                assert_eq!(bytes, free);
+                true
+            }),
+            super::FirstUpload::Allow
+        );
     }
 
     /// Each guard that can refuse a never-uploaded slot is named, so a log
@@ -8778,29 +8800,29 @@ float4 lit() : SV_Target { return 1.0; }
         let memory = Some([budget, 6172 * MIB, 539 * MIB, 149 * MIB]);
         let ceiling = super::room_line(budget).saturating_add(128 * MIB).min(budget / 100 * 80);
         assert_eq!(
-            super::first_upload_decision(memory, 0, false, true, 128, 0, 0, 0, 0),
+            super::first_upload_decision(memory, 0, false, true, 128, 0, 0, 0, |_| panic!("unused pool lookup")),
             super::FirstUpload::ExplicitBudget
         );
         assert_eq!(
-            super::first_upload_decision(None, 0, false, false, 128, 0, 0, 0, 0),
+            super::first_upload_decision(None, 0, false, false, 128, 0, 0, 0, |_| panic!("unused pool lookup")),
             super::FirstUpload::NoMemory
         );
         assert_eq!(
-            super::first_upload_decision(memory, 0, false, false, 0, 0, 0, 0, 0),
+            super::first_upload_decision(memory, 0, false, false, 0, 0, 0, 0, |_| panic!("unused pool lookup")),
             super::FirstUpload::AllowanceOff
         );
         assert_eq!(
-            super::first_upload_decision(memory, 0, false, false, 128, ceiling, 0, 0, 0),
+            super::first_upload_decision(memory, 0, false, false, 128, ceiling, 0, 0, |_| panic!("unused pool lookup")),
             super::FirstUpload::FilledCeiling
         );
         // 880 MiB past the 6,172 MiB in use needs a new block and reaches the
         // 7,051 MiB budget; a byte that fits in free blocks would not.
         assert_eq!(
-            super::first_upload_decision(memory, 880 * MIB, false, false, 128, 0, 0, 0, 0),
+            super::first_upload_decision(memory, 880 * MIB, false, false, 128, 0, 0, 0, |_| panic!("unused pool lookup")),
             super::FirstUpload::WholeCard
         );
         assert_eq!(
-            super::first_upload_decision(memory, 0, true, false, 128, ceiling, budget, 0, 0),
+            super::first_upload_decision(memory, 0, true, false, 128, ceiling, budget, 0, |_| panic!("unused pool lookup")),
             super::FirstUpload::Allow
         );
     }
