@@ -2584,6 +2584,20 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   runs sem queda, 1 (H96) com as duas primeiras guardas. Antes das guardas: 4 em ~75 runs + H93. O debug layer nunca a
   deixa vir (0 em 5). Para retomar: repetir o modo 4K (1 queda em 6 hoje) ou instrumentar as transicoes da lista do bake.
 
+## H107 - DLAA SEM GERACAO DE QUADROS: MAIS PESADO E A QUEDA VOLTOU AOS 109 s COM AS QUATRO GUARDAS (01/12 04:02)
+- H107 (run 20261201-040251; C22 @ 8ce93692c + DLSS_MODE=dlaa, sem FG, 12 fios): 21,6 de mediana nas 20 amostras antes
+  da saida; PROCESSO_SAIU aos 109 s com o mesmo "a host command list did not close (0x80070057)". Pela faixa leve (0-2 mil
+  draws) o DLAA faz ~22 onde o Quality faz ~30: o modelo na resolucao inteira (1440p) pesa na placa. Nao entra como
+  recomendacao; fica como opcao do menu F1 (DLSS = dlaa) para quem prefere nitidez a quadros.
+- A QUEDA COM TUDO GUARDADO: indice na faixa (514bf4ac4), Arc seguro (de06b00e3), alike so' avisa, envio (8ce93692c) - e
+  nenhuma guarda disparou na lista que recusou (rastro identico: duas cadeias de nove copias, destino 0-8 <- origem 3-11,
+  grupo de barreira, Close). Os seis "does not hold" do log sao do fork (gemeas colocadas com base=3, "level not held",
+  frame 1021, 1,5 min ANTES) - nao sao da queda. Logo o comando invalido NAO e' nenhuma CopyTextureRegion que a camada
+  grava por esse caminho, nem o envio. Sobra na lista: as transicoes de estado (ensure_state) e o grupo de barreira.
+- CORRECAO DE CONTA (H105): com a queda em 3 de 15 runs hoje (20%), cinco runs limpas com o debug layer (4 do fork + 1
+  minha) nao provam que ele a esconde (P = 44% so' por sorte). Vale insistir: H108+ = C22 em build de DIAGNOSTICO (pasta
+  target-nvidia-fork20-diag; o exe do JOGAR.bat fica guardado) no modo 4K com VICTORY_D3D12_DEBUG=1, ate' a queda vir.
+
 ## A PAREDE HOJE (C22, H57-H103; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
