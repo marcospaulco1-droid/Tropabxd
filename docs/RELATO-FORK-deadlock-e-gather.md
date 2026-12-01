@@ -182,7 +182,15 @@ title fills 23,345 alive 4,652 MB" (lazy: 2,005 MB). And the neutral shows did n
 - "host copies in the card's memory: 3522 copies 5805 MB; per frame: 21.3 MB sent up in 404 ranges"; "hardware RT
   BLAS memory: budget 1459 MB, live 933 MB". About 4.2 GB is what the driver counts beyond what the layer tracks.
 
-**What we think would help, none of it tried here yet:** (a) an idle release for the card copies of title buffers as
+**Two tries since (runs 20261201-010229 and 20261201-022750, same settings):** `VICTORY_LAZY_TEXTURES=0` (the host copy
+made when the title creates the texture): 7.9 fps against 23.5, the card at 15.5 GB of 16, 138k page faults a second,
+and no fewer neutral shows (67 % of the slot shows, 0.62 frames after the ask) - without room the upload waits longer.
+`VICTORY_CARD_BUFFERS_MIN_KB=1024` (your default for 16 GB cards, i.e. without #4644's 64 KB): 13.4 fps against 23.5,
+the card's time 23.5 ms a frame against 2.5 - **#4644 is worth ten fps on a six-core CPU with an RTX 5070 Ti** - and the
+card copies of title buffers did not shrink (5,429 MB against 5,583): the 5.8 GB are the title's big heaps, which every
+list reads. So (a) below has little to give: what the small copies take is bytes, not room.
+
+**What we think would help, the rest not tried here yet:** (a) an idle release for the card copies of title buffers as
 `let_go_idle` does for textures - today nothing lets a buffer copy go, and it is three times the texture memory;
 (b) when a copy let go as idle is asked for again, its small levels rather than the neutral texture (`make_small`
 does it on the first making only; the remaking after an idle release shows neutral); (c) a line with the card's
