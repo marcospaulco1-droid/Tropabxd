@@ -189,3 +189,32 @@ does it on the first making only; the remaking after an idle release shows neutr
 memory by what the driver reports (pipelines, allocators, swap chain, DLSS/FG), to find the 4.2 GB; (d) we could
 not make an upload start at the slot's rewrite rather than at the draw's first use - with 990k rewrites a run the
 title writes views long before it draws, and we do not know which rewrite says "the memory is there now".
+
+## L) "a host command list did not close (0x80070057)" between 106 and 133 s: the tail, and a reference `host_resource` lends
+
+Four runs in seventy-five ended so on the C19 line (runs 205653, 233307, 003035, 012256), all between 106 and 133 s
+of the world, under different settings. With `VICTORY_LIST_TAIL=512` the last one (20261201-012256, 110 s) has the
+thread's last calls, and the layout of `CopyLocation` (resource, kind, footprint of four words; the tail keeps twelve
+of the call's fourteen words) reads them: two lists in a row, each with nine `CopyTextureRegion`, texture to texture,
+destination levels 0 to 8 from the source's levels 3 to 11, both typed 0, no box; the first list closed, the second did
+not. It is the bake `list.rs` names at `dst_untyped` ("a 9-level destination from the source's levels 3 to 11") - here
+with proper type words, so `typed()` never fired: none of the four logs has "a texture copy's location had no type
+where the type goes".
+
+**What we found in the code, not proven to be the cause:** `host_resource` (`resource.rs`) returns
+`&*std::ptr::from_ref(&host.texture)` after dropping the `Arc<HostTexture>` it came from. The reference lives while the
+resource's `made` holds the copy - which ends when another thread replaces it (more levels, `grow_small`) or
+`let_go_idle`/`slot_evict` takes it, and a replaced copy is released a second later (`REPLACED`, `long_ago(..., 1000,
+IDLE_FRAMES)`). A list thread that obtained `texture` before and records the copy after `from.resource =
+texture.as_raw()` names a freed resource. `sub_extent` then takes the index modulo the levels it finds, so an index
+past the copy's subresources is not seen by `fit_copy` either. A guard we added (no copy recorded naming a subresource
+the copy does not hold) crashed on its first run reading `GetDesc` of a source "texture" whose pointer lay in
+D3D12Core's `.rdata` (a vtable): run 20261201-013954, `crash-20836.dmp`, `sub_held_raw` <- `copy_texture_region`.
+`title_written(texture)` had read the same `texture` a few calls before. We take that for the freed copy.
+
+**Our fix (three commits on `local/nvidia-rt19`: 514bf4ac4, 8c466a9ec, de06b00e3), unproven until a long run
+without the failure:** `copy_texture_region` and `typed()` keep `host_copy`'s `Arc` of both textures to the end of the
+call, and no copy is recorded whose index is past the copy (`sub_held`; the copy is left out and told with both
+descriptions). The same lending is at the other 46 `host_resource` call sites; a `host_resource` that returns the
+`Arc` (or a guard) would close the class. To reproduce the failure without the debug layer (which your H36 found
+keeps it from coming): the opening's second minute at 5-18 fps with the card full ("no room, new textures wait").

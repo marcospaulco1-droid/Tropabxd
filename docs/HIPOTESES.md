@@ -2437,6 +2437,44 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   nivel baixo em vez do cinza (make_small ja' faz na primeira copia: 26.857 por run - conferir por captura se o cinza que
   o jogador ve e' a refeita depois de solta, que mostra neutra, nao pequena).
 
+## H93 - AQUECIMENTO DA C21 CAIU AOS 110 s: A QUEDA "a host command list did not close" TEM RASTRO (01/12 01:22)
+- H93 (run 20261201-012256; C21 = nvidiafork19 + DLSS Quality sem FG, 12 fios, LIST_TAIL=512): PROCESSO_SAIU aos 110 s de
+  mundo com "host GPU failure: a host command list did not close (0x80070057): a command recorded into it was invalid". E' a
+  4a em ~75 runs (H70 106 s, H83 112 s, H91 133 s, H93 110 s) - sempre no mesmo minuto da abertura. Antes dela: 29,4 de
+  mediana nas 21 amostras, VRAM 13,5 GB, "the card has no room for new ones" a cada meio segundo.
+- O RASTRO (VICTORY_LIST_TAIL=512, runs\state\tail-h93.txt) - decodificado pelo layout de CopyLocation (recurso, tipo,
+  footprint de 4 palavras; o rastro guarda as primeiras 12 de 14 palavras): duas listas seguidas, cada uma com NOVE
+  CopyTextureRegion textura -> textura, DESTINO niveis 0-8 <- ORIGEM niveis 3-11, tipadas certo (tipo 0 nas duas), sem
+  caixa; a primeira fechou, a segunda recusou. E' o "bake" que o fork documenta em list.rs:2115 e 1848 ("dois conjuntos de
+  9 niveis copiados dos niveis 3 a 11"; "as runs que acabaram aos 64-133 s do mundo").
+- O FURO que achei no codigo: os indices passam por held_sub (nivel do titulo - base da copia na placa) e depois
+  fit_copy/sub_extent, que tomam o indice MODULO os niveis que a copia tem - um indice fora da faixa (a copia refeita
+  menor "for want of room" entre o mapeamento e a gravacao: 26.857 por run) passa batido e o Close recusa. Sem o debug layer
+  nao da' para provar que foi isso (o fork mediu: com ele a queda nao vem, H36).
+- CONSERTO NOSSO (commit 514bf4ac4 em local/nvidia-rt19): nenhuma CopyTextureRegion e' gravada nomeando um subrecurso
+  que a copia na placa nao tem (principal, gemeas colocadas, leituras de volta); a copia e' deixada de fora e avisada
+  ("names a subresource its host copy does not hold: left out") com as duas descricoes. Para o fps e' neutro. CRITERIO:
+  a queda nao aparece mais nas proximas runs; se o aviso aparecer, ele diz o que estava fora da faixa. Entra na base
+  (C19 -> C22) depois de duas runs limpas na C21.
+
+## H94 - A C21 (PRs DO TRADUTOR) COM OS CONsertOS: 24,7, ZERO FALHAS, NEUTRA EM FPS (01/12 02:07)
+- H94 (run 20261201-020743; nvidiafork19 = C21 + os tres consertos; DLSS Quality sem FG, 12 fios; PC com 15-29% fora):
+  24,7 FPS de mediana, 256 s de mundo, ZERO falhas, guarda sem um aviso, fila de PSOs com pico 6 (cache quente). Por faixa:
+  30,0 / 24,7 / 20,8 (H92, a C19: 29,9 / 24,9 / 21,7; 24,3). No modo DLSS Quality o limite e' o CPU: os PRs do tradutor
+  (#3524 teto de 65 VGPRs, #4483 ondas de 32 na placa, etc.) nao mudam o numero. Sao PRs de CORRECAO de imagem (#4567 cabelo,
+  #4647 stencil, #4496 luz da agua dobrada antes = ladrilhos escuros, #4595, #4233): a C21 fica registrada como candidata
+  (nvidiafork19, cache proprio quente); medir no modo 4K (limitado pela placa) antes de promover.
+- A 1a tentativa da H94 (run 20261201-013954) caiu ANTES do mundo com 0xc0000005 dentro da guarda nova: GetDesc sobre o
+  ponteiro bruto da textura de ORIGEM, que apontava para uma vtable do D3D12Core (dump crash-20836.dmp, sub_held_raw <-
+  copy_texture_region) - memoria de uma copia na placa ja' liberada e reaproveitada. Causa raiz: host_resource()
+  (resource.rs) devolve &host.texture depois de soltar o Arc<HostTexture> de onde veio; a copia vive enquanto o recurso a
+  segura, o que acaba quando outro fio a substitui (mais niveis, crescida) ou a solta (ociosidade, slot_evict), e a
+  substituida e' liberada 1 s depois. O fio da lista que pegou `texture` antes e grava a copia depois nomeia um recurso
+  morto. CONSERTO: commit de06b00e3 - copy_texture_region e typed() seguram o Arc das duas texturas ate' o fim. O mesmo
+  emprestimo existe nos outros 46 pontos de host_resource(): fica para o fork (relato, secao L).
+- PROXIMO: C22 = C19 + os tres consertos (rt20, nvidiafork20, cache copiado da C19) = a base do jogador depois de duas
+  runs limpas; H99 mede a linha dos buffers na placa (VICTORY_CARD_BUFFERS_MIN_KB=1024) nela.
+
 ## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
