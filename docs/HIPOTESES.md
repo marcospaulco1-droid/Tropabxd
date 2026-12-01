@@ -2556,6 +2556,24 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   voltar: debug layer em build diag, no modo 4K; ou VICTORY_COPY_OVER_TITLE=0 numa run (desliga o envio antes da copia: se
   a queda sumir, e' ele). Hoje: 2 quedas em 13 runs (H93 e H96); 3 runs limpas com as guardas todas (H102, H103 e a H94).
 
+## H104 / H105 - O ENVIO DESLIGADO E O DEBUG LAYER: NENHUM DOS DOIS TROUXE A QUEDA (01/12 03:30 e 03:46)
+- H104 (C22 no modo 4K + VICTORY_COPY_OVER_TITLE=0): 19,9, 300 s sem queda (par H102: 19,8). Uma run nao prova nada com
+  uma queda de 15-30%. Fica: o switch nao muda o fps; nao vai para o launcher (o fork mediu specks na imagem com ele).
+- H105 (C21 em build de DIAGNOSTICO, modo 4K + VICTORY_D3D12_DEBUG=1; exe de release da C21 guardado em
+  runs/state/exe-c21-release e reposto): 15,4, 300 s SEM a queda e SEM UM ERRO do debug layer - como o fork ja' tinha
+  medido (0 em 4 runs, H36). Com a validacao ligada a lista nunca recusa: e' mais um sinal de corrida cuja janela fecha
+  quando a gravacao e' lenta.
+- O QUE O DEBUG LAYER MOSTROU (so' avisos, 588 mil linhas; util para o fork): (a) um buffer (0x...117500) usado como
+  ORIGEM de CopyBufferRegion e como root SRV no estado COPY_DEST - 50 e 2.583 vezes: a camada nao o traz de volta do
+  estado de copia antes de o ler (estado errado = leitura indefinida, nao recusa); (b) 10.868 + 8.431 transicoes cujo
+  "before" nao bate com o estado rastreadado (COPY_SOURCE contra VERTEX_AND_CONSTANT_BUFFER|NON_PIXEL_SHADER_RESOURCE) - o
+  rastreio de estados dos buffers nao e' exato; (c) 25 draws com o formato do alvo diferente do pipeline (R10G10B10A2
+  contra R11G11B10_FLOAT) - possivel defeito de imagem; (d) 5 CopyTextureRegion entre tipos de fila com o recurso fora de
+  COMMON. Tudo no run.err de 20261201-034606.
+- FORA DA LISTA QUE RECUSA: SetDescriptorHeaps nao vira comando sem draw (draw.rs:3073 e' o unico ponto). Dentro dela
+  sobram: as copias do envio (guarda 8ce93692c, nao estava no exe da H96, nao disparou em H102-H104) e as transicoes.
+  H106 provoca a pressao de sala (ROOM_PERCENT=40) para fazer a guarda disparar.
+
 ## A PAREDE HOJE (C22, H57-H103; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
