@@ -2510,6 +2510,23 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   sobre as texturas e' estrutural; o que ajuda hoje: KEEP_SHOWN=2 (-57% de neutras), o cache de DirectStorage (dado
   chega antes), os 12 fios. O conserto de codigo (nivel baixo em vez de cinza na copia refeita) esta' descrito no relato.
 
+## H96 - A QUEDA VOLTOU COM OS TRES CONSERTOS NO EXE: A CAUSA NAO E' O EMPRESTIMO NEM O INDICE (01/12 02:43)
+- H96 (run 20261201-024331; a C21 com a216d59a2/2387c491b/558872b4a equivalentes = rt19; modo 4K, 12 fios): PROCESSO_SAIU
+  aos 112 s com o mesmo "a host command list did not close (0x80070057)". O rastro: UMA lista com Reset, SetDescriptorHeaps,
+  nove copias (destino 0-8 <- origem 3-11), grupo de barreira, mais nove (5-8 <- 8-11 no fim), grupo de barreira, Close
+  recusado. No log: zero "does not fit the host", zero "had no type", zero "does not hold", zero "names a level". Ou seja:
+  as 18 copias passaram pelo fit_copy do fork e pelas guardas nossas (indice na faixa, Arc seguro). A queda NAO e' a
+  referencia emprestada (aquilo era um defeito real, achado pelo dump da 1a H94, mas nao e' o que derruba a lista) nem o
+  indice fora da faixa. HIPOTESE H93/H94 REFUTADA como causa da queda.
+- O que sobra nas copias: o fit_copy so' compara tamanhos quando conhece o bloco do formato (sub_extent -> None para
+  formato desconhecido = Fit::AsAsked, sem aviso). Copia INTEIRA (sem caixa) entre niveis de tamanho diferente e' recusada
+  pelo runtime (o proprio fork mediu em 29/11: "source box extends past"). A H97 roda a C22 com a conferencia `alike`
+  (commit 5b4f93e6b: dimensao, formato, amostras e extensao dos dois subrecursos, sem depender do formato; extensao
+  diferente = copia deixada de fora + aviso com as duas descricoes; o resto = so' aviso). CRITERIO: cair igual = a causa nao
+  esta' nas copias (proximo: debug layer em build diag, no modo 4K, que parece reproduzir mais); aparecer o aviso = causa.
+- Fora das copias, os candidatos na lista que recusou: o grupo de barreira (barrier_groups com grupos nulos = barreira
+  global) e o SetDescriptorHeaps.
+
 ## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz

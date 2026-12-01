@@ -1,6 +1,6 @@
 ﻿# STATE: estado atual do port (gerado)
 
-Gerado por `state.ps1` em 01/12/2026 02:39:21. **Nao editar a mao**: rode `state.ps1`.
+Gerado por `state.ps1` em 01/12/2026 02:46:17. **Nao editar a mao**: rode `state.ps1`.
 Decisoes e proximos passos: `docs\HIPOTESES.md`. O que falta trazer dos repositorios: `docs\UPSTREAM.md`.
 
 ## Arvores (`pipeline.ps1 -Tree <nome>`)
@@ -393,8 +393,6 @@ DXIL         14415 emitted of 14457 vertex, geometry and pixel programs; validat
 
 | run | arvore | modo | commit | veredito | seg no mundo | fps | draws feitos | descartados | copias ms | nao traduzem | hipotese |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-|  | play | 142e3d6ae |  | **2629** | 23 | 49 |  |  |  |  |  |
-| 20261201-012256 | play | play |  | **PROCESSO_SAIU** | 110 | 29.4 |  |  |  | 0 | H93: AQUECIMENTO da C21 (nvidiafork19 = C19 + PRs do TRADUTOR: #4483 #4567 #4647 #4357 #4233 #4496 #4595 #3524) - tradut... |
 |  | play | 9d12d25ad |  | **1531** | 0 | 6 |  |  |  |  |  |
 | 20261201-013954 | play | play |  | **TITULO_ENCERROU 0xc0000005@+0x42ebbb** | 0 | 0.0 |  |  |  | 0 | H94: PRIMEIRA AMOSTRA que conta da C21 (PRs do TRADUTOR do fork) na configuracao "QUALIDADE SEM FG" com 12 fios (-Reserv... |
 | A run traz tambem a GUARDA NOSSA dos indices de subrecurso nas copias de textura (commit 514bf4ac4: nenhuma CopyTextureRegion e' gravada nomeando um subrecurso que a copia na placa nao tem - a queda "a host command list did not close" da H93; aos 110 s; com o rastro de 9 niveis 0-8 copiados dos niveis 3-11). So' age onde o Close recusaria: para o fps e' neutra. | play |  |  | **** |  |  |  |  |  |  |  |
@@ -407,97 +405,95 @@ DXIL         14415 emitted of 14457 vertex, geometry and pixel programs; validat
 | 20261201-022750 | play | play |  | **TEMPO_ESGOTADO_VIVO** | 263 | 13.4 |  |  |  | 0 | H99: SALA NA PLACA PARA AS TEXTURAS - a linha dos buffers com lado na placa (C22 + VICTORY_CARD_BUFFERS_MIN_KB=1024). Fu... |
 |  | play | 558872b4a |  | **2716** | 23 | 7 |  |  |  |  |  |
 | 20261201-023407 | nvidiafork20 | play | 558872b4a | **TEMPO_ESGOTADO_VIVO** | 255 | 23.4 | 2863 | 0 | 10 | 0 | H101: SEGUNDA RUN LIMPA da C22 (nvidiafork20 = a C19 + os tres consertos da queda 'a host command list did not close'); ... |
+| 20261201-024331 | play | play |  | **PROCESSO_SAIU** | 112 | 24.4 |  |  |  | 0 | H96: A C21 no MODO 4K (o de melhor imagem: cena de 1440p escalada pelo jogo para 4K; sem DLSS nem FG) com 12 fios; KEEP_... |
+|  | play | de06b00e3 |  | **1534** | 5 | 6 |  |  |  |  |  |
 
-- Total de runs: 409 | sobreviveram ate o limite de tempo: 242 | maior tempo no mundo: 19814 s (run 20261126-232626, arvore coolfox, PROCESSO_SAIU)
+- Total de runs: 411 | sobreviveram ate o limite de tempo: 242 | maior tempo no mundo: 19814 s (run 20261126-232626, arvore coolfox, PROCESSO_SAIU)
 
-## Ultima run: 20261201-023407
+## Ultima run: 20261201-024331
 
 ```
-run:            20261201-023407  arvore=nvidiafork20  modo=play  exe=d07cec61d5cf  commit=558872b4a  tdr=10s  afinidade=todos
-hipotese:       H101: SEGUNDA RUN LIMPA da C22 (nvidiafork20 = a C19 + os tres consertos da queda 'a host command list did not close'), na mesma configuracao da H100 ('QUALIDADE SEM FG' com 12 fios: DLSS Quality sem geracao de quadros, KEEP_SHOWN=2, tela cheia, LIST_TAIL=512). Uma amostra nao e' veredito: a queda era de ~5% por run, sempre entre 106 e 133 s. CRITERIO para trocar o JOGAR.bat da C19 para a C22: zero falhas nas duas (H100 e H101), mediana dentro de 1 fps da H100 (23,5), nenhum aviso 'names a subresource its host copy does not hold'.
-switches:       VICTORY_SWEEP_AHEAD=0 VICTORY_REAPER=0 VICTORY_ASYNC_SWEEP=0 VICTORY_RENDER_1080P=1 VICTORY_DLSS=1 VICTORY_DLSS_MODE=quality VICTORY_STREAMLINE_DIR=D:\sdk\nvidia\Streamline\bin\x64 VICTORY_KEEP_SHOWN=2 VICTORY_FULLSCREEN=1 VICTORY_LIST_TAIL=512
-pre-compilacao: all hashes asked, 25985 found: 0 translated now, 25985 in the cache already, 0 do not translate; 2.4 s on 12 threads
+run:            20261201-024331  arvore=nvidiafork19  modo=play  exe=04ae7bff3d61  commit=de06b00e3  tdr=10s  afinidade=todos
+hipotese:       H96: A C21 no MODO 4K (o de melhor imagem: cena de 1440p escalada pelo jogo para 4K; sem DLSS nem FG) com 12 fios, KEEP_SHOWN=2 e tela cheia - e' aqui que a placa e' o limite (40-45 ms por quadro na C19) e os PRs do tradutor (ocupacao, ondas de 32 vias) deveriam aparecer. Par: H97 (a C19 no mesmo modo e condicao). CRITERIO: tempo das listas do titulo na placa (perframe: gpu_titulo_ms) abaixo do par e mediana >= a do par; zero falhas.
+
+switches:       VICTORY_SWEEP_AHEAD=0 VICTORY_REAPER=0 VICTORY_ASYNC_SWEEP=0 VICTORY_KEEP_SHOWN=2 VICTORY_FULLSCREEN=1 VICTORY_LIST_TAIL=512
+pre-compilacao: all hashes asked, 25985 found: 0 translated now, 25985 in the cache already, 0 do not translate; 13.0 s on 12 threads
 perfil console: auto
 janela:         limite de 300s
-veredito:       TEMPO_ESGOTADO_VIVO
-mundo:          entrou=True  frame_entrada=942  ultimo_frame_observado=7049  segundos_no_mundo=255
+veredito:       PROCESSO_SAIU
+mundo:          entrou=True  frame_entrada=842  ultimo_frame_observado=3202  segundos_no_mundo=112
 present 1440p:  False
 falhas no log:  0 ocorrencias de 'shader does not translate' durante o jogo (cobertura offline na pre-compilacao)
 skips usados:   
 gpu presa:      0s  pipelines=[]
-processo:       encerrado e conferido
-capturas:       0 em D:\VIctoryWorkspace\runs\20261201-023407\capture
-shaders em cena: 2623/2626 shaders ligados identificados pelo nome em shaders.rpf (scene-shaders.csv)
-fps no mundo:   mediana=23.4  amostras=51  min=11.4  max=30.8
-cache em jogo:  3954 servidos, 0 traduzidos (apos entrar no mundo)
-PSOs em fila:   pico=0 ultima_amostra=0
+processo:       ja tinha saido
+capturas:       0 em D:\VIctoryWorkspace\runs\20261201-024331\capture
+shaders em cena: 2186/2188 shaders ligados identificados pelo nome em shaders.rpf (scene-shaders.csv)
+fps no mundo:   mediana=24.4  amostras=21  min=3.6  max=28.9
+cache em jogo:  3940 servidos, 0 traduzidos (apos entrar no mundo)
+PSOs em fila:   pico=1 ultima_amostra=0
 ```
 
 ```
-ANALISE da run 20261201-023407
+ANALISE da run 20261201-024331
 
 entrada: dispositivos [4=true] (0-3 = controle real, 4 = pad substituto do teclado, 5 = teclado)
-1) PARA ONDE VAI O TEMPO DO FRAME no mundo (51 amostras de ~5 s)
+1) PARA ONDE VAI O TEMPO DO FRAME no mundo (21 amostras de ~5 s)
    hora      fps   ms/frame | copias(CPU)  texturas  GPU   copia-de-volta | draws feitos  descartados(draws+dispatches)  pipelines compilando
-   05:34:53   11,4        88 |     31 ms       8 ms     3 ms      11 ms     |        2631             0                     0
-   05:34:58   21,5        47 |     16 ms       3 ms     0 ms      10 ms     |        2863             0                     0
-   05:35:03   15,8        63 |     17 ms       1 ms    14 ms       8 ms     |        2907             0                     0
-   05:35:08   16,1        62 |     23 ms       3 ms     5 ms      10 ms     |        5545             0                     0
-   05:35:13   21,8        46 |     19 ms       3 ms     0 ms      10 ms     |        4169             0                     0
-   05:35:18   25,5        39 |     12 ms       2 ms     1 ms       8 ms     |        3372             0                     0
-   05:35:23   26,8        37 |     12 ms       1 ms     0 ms       8 ms     |        2178             0                     0
-   05:35:29   28,4        35 |     10 ms       1 ms     1 ms       7 ms     |        1286             0                     0
-   ...
-   05:37:52   25,9        39 |      8 ms       0 ms     6 ms       7 ms     |        2415             0                     0
-   05:37:57   22,7        44 |      9 ms       1 ms     4 ms       9 ms     |        4279             0                     0
-   05:38:02   26,2        38 |      9 ms       0 ms     2 ms       8 ms     |        3360             0                     0
-   05:38:07   23,5        43 |      9 ms       1 ms     4 ms       8 ms     |        3221             0                     0
-   05:38:12   19,7        51 |     10 ms       0 ms     3 ms      10 ms     |        6144             0                     0
-   05:38:17   20,4        49 |      8 ms       0 ms     8 ms      10 ms     |        6063             0                     0
-   05:38:22   20,0        50 |      9 ms       1 ms     7 ms      10 ms     |        5228             0                     0
-   05:38:27   21,4        47 |     12 ms       2 ms     1 ms      10 ms     |        6405             0                     0
-   05:38:32   23,8        42 |      9 ms       1 ms     3 ms       9 ms     |        3898             0                     0
-   05:38:38   20,3        49 |     10 ms       1 ms     6 ms      10 ms     |        5820             0                     0
-   05:38:43   20,4        49 |     13 ms       3 ms     3 ms      10 ms     |        4985             0                     0
-   05:38:48   20,1        50 |     13 ms       3 ms     3 ms      11 ms     |        6332             0                     0
-   05:38:53   23,4        43 |     11 ms       1 ms     1 ms       9 ms     |        3497             0                     0
-   05:38:58   22,0        46 |     10 ms       3 ms     1 ms       7 ms     |        2065             0                     0
-   05:39:03   25,9        39 |      8 ms       1 ms     3 ms       7 ms     |        2248             0                     0
-   05:39:08   23,5        43 |      8 ms       1 ms     9 ms       6 ms     |        2272             0                     0
-   mediana: 23,4 fps, 43 ms/frame | copias 10 ms, volta 8 ms, GPU 1 ms, texturas 1 ms (contadores podem se sobrepor)
-   meta de 25 fps: 19/51 amostras do mundo com media de ate 40 ms por quadro
-   0-1.999 draws/frame: 14 amostras | 29,9 fps mediana, 40 ms/frame p90 das amostras | 5/14 no orcamento de 33,3 ms
-   2.000-3.999 draws/frame: 22 amostras | 23,5 fps mediana, 63 ms/frame p90 das amostras | 0/22 no orcamento de 33,3 ms
-   4.000-5.999 draws/frame: 11 amostras | 21,8 fps mediana, 59 ms/frame p90 das amostras | 0/11 no orcamento de 33,3 ms
-   6.000-7.999 draws/frame: 4 amostras | 20,3 fps mediana, 51 ms/frame p90 das amostras | 0/4 no orcamento de 33,3 ms
-   sem PSOs na fila (51/51 amostras): 23,4 fps | copias 10 ms | texturas 1 ms | GPU 1 ms | volta 8 ms
+   05:44:20    3,6       276 |     30 ms       0 ms     0 ms       1 ms     |         442             0                     0
+   05:44:25   18,5        54 |     16 ms       2 ms     2 ms       9 ms     |        3371             0                     0
+   05:44:31   16,5        61 |     17 ms       1 ms    14 ms       8 ms     |        2725             0                     0
+   05:44:36   17,7        57 |     18 ms       3 ms     1 ms       9 ms     |        5231             0                     0
+   05:44:41   20,3        49 |     14 ms       2 ms     1 ms       8 ms     |        4364             0                     1
+   05:44:46   21,7        46 |     10 ms       2 ms     3 ms       7 ms     |        3262             0                     0
+   05:44:51   21,3        47 |     11 ms       3 ms     1 ms       7 ms     |        2327             0                     0
+   05:44:56   25,6        39 |     10 ms       1 ms     1 ms       6 ms     |        1336             0                     0
+   05:45:02   24,4        41 |      7 ms       1 ms     9 ms       6 ms     |        1151             0                     0
+   05:45:07   28,9        35 |      6 ms       0 ms     4 ms       6 ms     |        1598             0                     0
+   05:45:12   28,5        35 |      5 ms       0 ms     6 ms       6 ms     |        1534             0                     0
+   05:45:17   26,5        38 |      6 ms       1 ms     5 ms       6 ms     |        1447             0                     0
+   05:45:22   27,6        36 |      6 ms       0 ms     4 ms       6 ms     |        1410             0                     0
+   05:45:27   22,1        45 |      6 ms       1 ms    11 ms       6 ms     |        1506             0                     0
+   05:45:32   28,3        35 |      5 ms       0 ms     6 ms       6 ms     |        1258             0                     0
+   05:45:37   27,3        37 |      5 ms       0 ms     7 ms       6 ms     |        1475             0                     0
+   05:45:42   25,6        39 |      6 ms       0 ms     9 ms       6 ms     |        1095             0                     0
+   05:45:47   27,7        36 |      5 ms       0 ms     7 ms       6 ms     |        1550             0                     0
+   05:45:52   28,2        36 |      5 ms       0 ms     5 ms       6 ms     |        1458             0                     0
+   05:45:58   24,2        41 |      9 ms       1 ms     3 ms       7 ms     |        1881             0                     0
+   05:46:03   10,5        95 |     10 ms       1 ms     9 ms       6 ms     |        1627             0                     0
+   mediana: 24,4 fps, 41 ms/frame | copias 7 ms, volta 6 ms, GPU 5 ms, texturas 1 ms (contadores podem se sobrepor)
+   meta de 25 fps: 10/21 amostras do mundo com media de ate 40 ms por quadro
+   0-1.999 draws/frame: 15 amostras | 26,5 fps mediana, 95 ms/frame p90 das amostras | 0/15 no orcamento de 33,3 ms
+   2.000-3.999 draws/frame: 4 amostras | 19,9 fps mediana, 61 ms/frame p90 das amostras | 0/4 no orcamento de 33,3 ms
+   4.000-5.999 draws/frame: 2 amostras | 19,0 fps mediana, 57 ms/frame p90 das amostras | 0/2 no orcamento de 33,3 ms
+   sem PSOs na fila (20/21 amostras): 25,0 fps | copias 7 ms | texturas 1 ms | GPU 5 ms | volta 6 ms
    primeira amostra sem PSOs pendentes: 0,0 s apos a primeira amostra do mundo
-   espera pelo remapeamento de texturas (213 amostras do contador): mediana 0,0 ms/frame, pico 0,0 ms/frame
-   refreshes de textura adiados por pagina ausente (229 amostras): mediana de 0,0 por quadro, pico 0,0
-   passe no heap de descritores (51 amostras): mediana 3,1 ms/frame, pico 20,6 ms/frame
-   relay (252 amostras do contador): mediana de 14,1 lotes finalizados por frame. 3,6 ms esperando dados da GPU e 27,1 ms esperando conclusao de submissao
-   copias na VRAM (252 amostras): medianas de 55 passes de hash sobre 283 pedacos e 366 passes de comparacao por quadro
-   espera por conclusao (medianas em ms/frame): lists in the air 0,9
+   espera pelo remapeamento de texturas (67 amostras do contador): mediana 0,0 ms/frame, pico 0,0 ms/frame
+   refreshes de textura adiados por pagina ausente (79 amostras): mediana de 0,0 por quadro, pico 0,1
+   passe no heap de descritores (21 amostras): mediana 4,4 ms/frame, pico 10,6 ms/frame
+   relay (101 amostras do contador): mediana de 14,5 lotes finalizados por frame. 3,0 ms esperando dados da GPU e 34,2 ms esperando conclusao de submissao
+   copias na VRAM (101 amostras): medianas de 48 passes de hash sobre 210 pedacos e 325 passes de comparacao por quadro
+   espera por conclusao (medianas em ms/frame): lists in the air 4,2
 
-2) DRAWS DESCARTADOS POR MOTIVO (media por frame, 51 amostras) - e' isto que deixa a imagem preta ou em pedacos
+2) DRAWS DESCARTADOS POR MOTIVO (media por frame, 21 amostras) - e' isto que deixa a imagem preta ou em pedacos
 
 3) EVENTOS
-   05:34:20Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=3968 started_early=5314 boosted=0
-   05:34:54Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=3996 started_early=7482 boosted=0
-   05:34:54Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=4021 started_early=7482 boosted=0
-   05:39:10Z victory_hle::modules::lifecycle: window closed (WM_CLOSE): suspending the title constrained=1 routines=2
-   cache de shaders (apos entrar no mundo): 3954 vieram prontos do cache, 0 traduzidos ate o contador
-   PSOs recusados pelo host na run: 0 distintos | com descartes reportados no mundo: 0 (51 amostras)
-   shaders distintos com primeiro bind no log: 2626 (quadros em shader-evidence.json)
+   05:43:47Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=35 started_early=35 boosted=0
+   05:43:51Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=3968 started_early=6113 boosted=0
+   05:44:22Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=3998 started_early=7484 boosted=0
+   05:44:22Z victory_gpu::pipeline::make: host pipelines all made made=0 loaded=4017 started_early=7484 boosted=0
+   cache de shaders (apos entrar no mundo): 3940 vieram prontos do cache, 0 traduzidos ate o contador
+   PSOs recusados pelo host na run: 0 distintos | com descartes reportados no mundo: 0 (21 amostras)
+   shaders distintos com primeiro bind no log: 2188 (quadros em shader-evidence.json)
 
-4) SISTEMA durante a run (139 amostras de 2 s) - o que faz o PC inteiro engasgar
-   cpu_total      mediana      90,0   min      14,0   max     100,0
-   cpu_victory    mediana      59,4   min       0,0   max      72,0
-   ram_livre_gb   mediana      18,5   min      15,9   max      43,8
-   victory_gb     mediana      24,3   min       0,0   max      26,6
-   gpu_util       mediana      84,0   min       2,0   max      98,0
-   vram_mib       mediana  13.855,0   min     930,0   max  14.952,0
-   faltas_pag_s   mediana 153.106,0   min   5.384,0   max 523.962,0
+4) SISTEMA durante a run (63 amostras de 2 s) - o que faz o PC inteiro engasgar
+   cpu_total      mediana      94,0   min      14,0   max     100,0
+   cpu_victory    mediana      64,2   min       0,0   max      75,4
+   ram_livre_gb   mediana      18,3   min      17,2   max      43,7
+   victory_gb     mediana      24,6   min       0,0   max      26,4
+   gpu_util       mediana      97,0   min       5,0   max      98,0
+   vram_mib       mediana  13.705,0   min     911,0   max  14.113,0
+   faltas_pag_s   mediana 198.160,0   min  11.333,0   max 2.193.808,0
 
 ```
 
