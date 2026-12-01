@@ -2255,6 +2255,12 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   #4526 GPU_OWNED) - cada um uma arvore candidata; (b) VICTORY_WAIT_SPIN=500 e VICTORY_GUARD_FIRST=1 (switches);
   (c) teto de espera por pipeline (VICTORY_PIPELINE_WAIT_MS / SCREEN_WAIT_MS) para o jogador; (d) a quebra da C15.
 
+## H73 - VICTORY_WAIT_SPIN=500 NA C14 (run 20261130-213702, zero falhas, 264 s; carga externa 33%): NAO CONFIRMADA
+- 19,3 (por faixa 24,0 / 18,9 / 17,1) contra 20,8 da H67 (25,7 / 19,2 / 20,2) - a carga externa era maior (33%
+  contra 26%) e a faixa pesada tinha 18 amostras contra 24; mesmo assim nao ha sinal do +0,6-0,9 que o fork medeu
+  no laptop de 8 nucleos com SUBMIT_CORE_ALONE. Fora do launcher. Com isso acabam, por hoje, os switches com
+  fundamento medido: a base oficial segue a C14 do jeito que esta'.
+
 ## A PAREDE HOJE (C14, H57-H72; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
