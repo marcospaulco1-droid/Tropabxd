@@ -2711,6 +2711,36 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - O JOGADOR TESTOU (01/12 de manha, "dei uma jogada pra testar"): sem queda; viu texturas carregando na penultima
   cutscene e texturas distantes piscando (sumindo e voltando) no barco - a frente da sala da placa / solta-e-refaz.
 
+## H136 / H137 - O TEMPO DE OCIOSIDADE NAO E' A ALAVANCA; O ARMAZENAMENTO NAO E' O GARGALO (01/12 07:37-07:57)
+- H136 (run 20261201-073724; C22 @ 34e8827ba + VICTORY_TEXTURE_SHORT_IDLE_MS=3000; configuracao do jogador sem FG; 26% de
+  carga fora): 25,8 fps (par H135: 26,3). Soltas por ociosidade 98.226 (H135: 107.396, -8%); neutras 63.498 (64.097);
+  esperando sala 1.892 (3.398); feitas pequenas 30.806 (25.479 - pior); piscar da gravacao igual. NEUTRA: as soltas nao
+  sao de texturas repetidas em 1,5 s - a varredura tenta chegar a um alvo (linha - 5%) que o resto da placa torna
+  impossivel, e solta tudo que esta' parado, seja ha' 1,5 s seja ha' 3 s.
+- A CONTA DA SALA (H135, fim da run): "the texture queue's room: 14.106 MB em uso - 1.061 livres em blocos + 994 MB
+  reservados para alvos = 14.039 MB contra uma linha de 12.554 MB (86% de 14.597; 12.298 depois da folga dos rostos, 1.650
+  MB em copias de textura): no room, new textures wait". As TEXTURAS ocupam 1,65 GB; o resto da placa (buffers 5,8 GB,
+  alvos 1,9, BLAS 0,9, ~4,2 GB que a camada nao rastreia - ~1 GB de PSOs pre-feitos ja' aos 10:21:03, folga dos blocos
+  0,75, BLAS, DLSS, heaps) usa 12,4 GB. A linha de 86% foi pensada para o resto caber nos 14%; aqui nao cabe: a fila
+  diz "sem sala" com a placa a 0,5 GB do orcamento. No launcher do jogador COM geracao de quadros a linha e' 74%.
+- H137 (run 20261201-075211; + VICTORY_DSTORAGE_STATS=1): 23,6 fps (a linha custa ~2 fps? ou ruido - so' uma
+  amostra). O LADO DO ARMAZENAMENTO, a cada 5 s: 3.300-9.800 requisicoes, 68-111 MB/s nos picos (80 em media), no
+  maximo 1,04 dos 3 workers ocupados (0,04-0,19 na maior parte), 0 comecos recusados por staging, 0-1 requisicoes
+  esperando, 2,8 s de BCPack por 5 s em 42 MB (os que o cache nao tem), 0,0 MB lidos de arquivo (o cache decodificado
+  serve). SAIDA: o dado chega rapido; o que segura a textura e' a sala na placa (feita pequena ou esperando) e a fila.
+  "passadas por nao mapeadas" (125-137 mil por run) = ranhuras devidas cuja memoria o titulo ainda nao pediu.
+- REPOSITORIOS (upstream.ps1 -BaseRef local/nvidia-rt20, 01/12 07:45): 485 commits novos desde 30/11 19:53; LIMPOS sobre
+  a C22: 113 em copias de memoria (fps), 18 em cache/pipelines, 11 em materiais, 11 em trava de GPU, 11 em tela preta.
+  Os que mandam nas nossas duas frentes: TEXTURAS - #4827 (admite os primeiros uploads que reusam faixas livres do pool
+  na reserva dinamica), #4768 (reserva dinamica KEEP_FREE_MB sem varreduras), #4756 (VICTORY_TEXTURE_FAST_QUEUE=1),
+  #4206 (VICTORY_FILL_AHEAD=1); COPIA DE VOLTA - #4775 (ligar os range1k copy-back, alias estrito), #4807 (faixas
+  distantes apar te), #4771 (VICTORY_LANDED_FAST), #4817, #4394, #4606; REMOCAO DE DISPOSITIVO - #3701 (release guarda
+  o endereco da falha; VICTORY_D3D12_DRED=light da as migalhas); #3788 (um passe pela tela segura quadros por 10 s uma
+  vez so').
+- C23 = C22 + os quatro PRs de textura (ramo local/nvidia-rt21, worktree wt-nvidia-fork21, cache copiado da C22; o
+  #4768 conflitou com o #4827 - mesma ideia em duas versoes - e ficou so' a assinatura de closure dele; a reserva e' a do
+  #4827, que admite uploads em faixas livres): H138 em voo.
+
 ## A PAREDE HOJE (C22, H57-H114; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
