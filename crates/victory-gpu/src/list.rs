@@ -1963,6 +1963,98 @@ fn copy_index_left_out(
     );
 }
 
+/// Whether a whole copy between subresource `a_sub` of host texture `a` and
+/// `b_sub` of `b` is one the host takes: the same dimension, format and
+/// sample count, and the same extent at those levels. [`fit_copy`] sees the
+/// extents through the texel block of a format it knows; one it does not is
+/// recorded as asked, unchecked and untold. `Err` says what differs.
+#[cfg(windows)]
+fn alike(
+    a: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    a_sub: u64,
+    b: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    b_sub: u64,
+) -> Result<(), (bool, String)> {
+    use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE3D};
+    // SAFETY: live textures.
+    let (x, y) = unsafe { (a.GetDesc(), b.GetDesc()) };
+    // (Extent, format, samples, dimension), or `None` for a subresource the copy does not hold.
+    let shape = |d: &D3D12_RESOURCE_DESC, sub: u64| -> Option<([u64; 3], i32, u32, i32)> {
+        let mips = u64::from(d.MipLevels.max(1));
+        let (level, layer) = (sub % mips, sub / mips);
+        let three = d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        if !three && layer >= u64::from(d.DepthOrArraySize.max(1)) {
+            return None;
+        }
+        let depth = if three { (u64::from(d.DepthOrArraySize) >> level).max(1) } else { 1 };
+        Some((
+            [(d.Width >> level).max(1), (u64::from(d.Height) >> level).max(1), depth],
+            d.Format.0,
+            d.SampleDesc.Count,
+            d.Dimension.0,
+        ))
+    };
+    let shown = |d: &D3D12_RESOURCE_DESC, sub: u64| {
+        let mips = u64::from(d.MipLevels.max(1));
+        format!(
+            "{:?} sub {sub} (level {}, layer {}) of {} mips, {} array slices, format {} samples {}: {}",
+            d.Dimension,
+            sub % mips,
+            sub / mips,
+            d.MipLevels,
+            d.DepthOrArraySize,
+            d.Format.0,
+            d.SampleDesc.Count,
+            shape(d, sub).map_or("none held".to_owned(), |s| format!("{:?}", s))
+        )
+    };
+    match (shape(&x, a_sub), shape(&y, b_sub)) {
+        (Some(px), Some(py)) if px == py => Ok(()),
+        (px, py) => Err((
+            px.map(|p| p.0) != py.map(|p| p.0),
+            format!(
+                "{} (host sub {}) against {} (host sub {}): {:?} / {:?}",
+                shown(&x, a_sub),
+                a_sub,
+                shown(&y, b_sub),
+                b_sub,
+                px,
+                py
+            ),
+        )),
+    }
+}
+
+/// [`alike`]'s complaint, told: the first eight times and then at powers of
+/// two, with both textures as the title has them. Whether the two extents
+/// differ (the copy is left out: the host refuses a whole one between levels
+/// of different sizes, at the list's close); anything else is recorded as
+/// asked, as before.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn copy_unalike(what: &str, misfit: (bool, String), dst: This, dst_sub: u32, dst_at: u64, src: This, src_sub: u32, src_at: u64) -> bool {
+    static TOLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let extents = misfit.0;
+    if n <= 8 || n.is_power_of_two() {
+        tracing::warn!(
+            times = n,
+            why = %misfit.1,
+            left_out = extents,
+            ?dst,
+            dst_sub,
+            dst_at,
+            dst_held_from = held_base(dst),
+            ?src,
+            src_sub,
+            src_at,
+            src_held_from = held_base(src),
+            "{what}: the two subresources differ as the host has them (extents: left out; else recorded as asked)"
+        );
+    }
+    extents
+}
+
 extern "system" fn copy_texture_region(
     this: This,
     dst: *const CopyLocation,
@@ -2270,6 +2362,14 @@ extern "system" fn copy_texture_region(
             Fit::Cut(b) => Some(D3D12_BOX { left: b[0], top: b[1], front: b[2], right: b[3], bottom: b[4], back: b[5] }),
             Fit::Nothing => return,
         };
+        if let Some(texture) = source {
+            // The two subresources as the host has them ([`alike`]).
+            if let Err(misfit) = alike(to, dst_at, texture, src_at) {
+                if copy_unalike("a texture region copy", misfit, dst.resource, dst.footprint.offset as u32, dst_at, src.resource, src.footprint.offset as u32, src_at) {
+                    return;
+                }
+            }
+        }
         let host_box = cut_box.as_ref().map(std::ptr::from_ref).or(host_box);
         // The box the twins' copies start from: the one recorded here.
         let asked = match fitted {
@@ -2368,6 +2468,12 @@ extern "system" fn copy_texture_region(
                 }
             };
             let twin_host_box = twin_box.as_ref().map(std::ptr::from_ref).or(host_box);
+            if let Some(texture) = source
+                && let Err(misfit) = alike(&other, location.footprint.offset, texture, src_at)
+                && copy_unalike("a copy into a placed twin", misfit, twin, twin_sub, location.footprint.offset, src.resource, src.footprint.offset as u32, src_at)
+            {
+                continue;
+            }
             if !sub_held(&other, location.footprint.offset) {
                 copy_index_left_out(
                     "a copy into a placed twin",
