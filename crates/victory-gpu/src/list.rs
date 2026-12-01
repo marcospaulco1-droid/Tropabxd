@@ -2591,6 +2591,18 @@ extern "system" fn copy_texture_region(
                 );
                 continue;
             }
+            // A twin of another format than the source's: the host refuses a
+            // copy between the two textures (BC7 <- BC3: the list did not
+            // close, 0x80070057 - the bakes that ended runs 012256, 024331,
+            // 040251, 052925 and 060041, when the twin of the other block
+            // format had been made before the copy). The bytes go through a
+            // buffer of the card's ([`through_a_buffer`]).
+            if let Some(texture) = source
+                && unsafe { other.GetDesc().Format != texture.GetDesc().Format }
+            {
+                through_a_buffer(list, twin, texture, src_at, &other, location.footprint.offset, [x, y, z], twin_host_box);
+                continue;
+            }
             crate::host::op_copy("twin", &other, location.footprint.offset, source.unwrap_or(to), src_at, twin_host_box.map(|b| unsafe { &*b }));
             // SAFETY: as above; the twin's subresource is as large as the
             // destination's (`crate::resource::host_target`), the box fitted to it.
@@ -2613,6 +2625,100 @@ extern "system" fn copy_texture_region(
     }
     #[cfg(not(windows))]
     let _ = (this, dst, x, y, z, src, source_box);
+}
+
+/// A copy of subresource `from_sub` of texture `from` into subresource
+/// `to_sub` of texture `to`, through a buffer of the card's: for two
+/// textures of other formats and the same bytes per element or block (a
+/// placed twin of another block format), which the host will not copy into
+/// each other (BC7 <- BC3: 0x80070057 at the list's close) and will copy
+/// through a buffer, each side with its own footprint (measured: 65,536
+/// bytes read back equal). `at` and `bx` are the title's for the copy into
+/// `to`. The buffer is made here and kept by the list until it is reset.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)] // the copy's own
+fn through_a_buffer(
+    list: &crate::host::HostList,
+    twin: This,
+    from: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    from_sub: u64,
+    to: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    to_sub: u64,
+    at: [u32; 3],
+    bx: Option<*const windows::Win32::Graphics::Direct3D12::D3D12_BOX>,
+) {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RESOURCE_DESC,
+        D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+        D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ID3D12Resource,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+    let Some(host) = crate::host::host() else { return };
+    // SAFETY: live textures; plain queries for one subresource each.
+    let (dfrom, dto) = unsafe { (from.GetDesc(), to.GetDesc()) };
+    let (mut row_from, mut row_to) = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(), D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default());
+    let (mut rows, mut bytes_from, mut bytes_to) = (0u32, 0u64, 0u64);
+    unsafe {
+        host.device.GetCopyableFootprints(&dfrom, from_sub as u32, 1, 0, Some(&mut row_from), Some(&mut rows), None, Some(&mut bytes_from));
+        host.device.GetCopyableFootprints(&dto, to_sub as u32, 1, 0, Some(&mut row_to), Some(&mut rows), None, Some(&mut bytes_to));
+    }
+    row_from.Offset = 0;
+    row_to.Offset = 0;
+    let same = bytes_from != 0 && bytes_from != u64::MAX && bytes_to == bytes_from && row_from.Footprint.RowPitch == row_to.Footprint.RowPitch;
+    if !same {
+        crate::resource::twin_copy_left_out(twin, to_sub as u32, "another layout through a buffer");
+        return;
+    }
+    let properties = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: bytes_from,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_UNKNOWN,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation.
+    if let Err(e) = unsafe {
+        host.device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)
+    } {
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+            tracing::warn!(error = %e, bytes = bytes_from, "no buffer on the card for a copy between textures of other formats: the copy is left out");
+        }
+        return;
+    }
+    let Some(buffer) = buffer else { return };
+    list.keep(&buffer);
+    let subresource = |t: &ID3D12Resource, s: u64| D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: a borrowed pointer the location never releases.
+        pResource: unsafe { std::mem::transmute_copy(t) },
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: s as u32 },
+    };
+    let placed = |row: D3D12_PLACED_SUBRESOURCE_FOOTPRINT| D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: as above.
+        pResource: unsafe { std::mem::transmute_copy(&buffer) },
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: row },
+    };
+    let box_ = bx.map(|b| unsafe { &*b });
+    crate::host::op_copy("twin through a buffer: to the buffer", &buffer, 0, from, from_sub, box_);
+    // SAFETY: an open list and live resources; a buffer in the common state
+    // is promoted to the copy destination.
+    unsafe { list.list.CopyTextureRegion(&placed(row_from), 0, 0, 0, &subresource(from, from_sub), bx) };
+    // SAFETY: an open list; a live buffer this recording left in the copy destination.
+    unsafe { crate::barstat::rb(&list.list, &[crate::host::transition(&buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]) };
+    crate::host::op_copy("twin through a buffer: to the twin", to, to_sub, &buffer, 0, box_);
+    // SAFETY: as above.
+    unsafe { list.list.CopyTextureRegion(&subresource(to, to_sub), at[0], at[1], at[2], &placed(row_to), bx) };
+    // SAFETY: as above; the buffer is left as the next recording finds such buffers.
+    unsafe { crate::barstat::rb(&list.list, &[crate::host::transition(&buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]) };
 }
 
 /// Records a texture to buffer copy (a read back) of [`copy_texture_region`]
