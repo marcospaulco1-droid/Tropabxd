@@ -56,6 +56,7 @@ Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RT
 | Árvore nova no pipeline | `python tools\add_tree.py <nova> <origem> <pasta da worktree> <pasta do target> <cache> "<comentário 1>" ...` — clona a entrada da origem (regra 26: cópia, âncoras contadas, grava no fim) e põe o nome nas cinco listas |
 | Lançadores do jogador | **`JOGAR.bat` = base oficial** (hoje a C22; `tools\jogar-c22.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo). `JOGAR-C22.bat` é o mesmo; `JOGAR-C19.bat`, `-C18`, `-C11`, `-C12`, `-C13`, `-C14` são referências das árvores anteriores |
 | Porta de máquina quieta | `python tools\quietgate.py --max-fora 20 --espera 1500` antes de lançar — só devolve 0 quando uma amostra de 10 s mostra ≤ 20% do PC ocupado fora do nosso processo (em 30/11 as mesmas árvores fizeram 19–20,8 com 22–26% e 17,7–17,9 com 40–42%: o Chrome do jogador decide mais que a mudança testada) |
+| O que o runtime recusa ao fechar uma lista | `runs\state\closeprobe` (`cargo run --release --offline`): grava um comando e fecha; mediu 0x80070057 para copia entre formatos de bloco diferentes (BC7 <- BC3), indice fora da faixa, caixa fora do bloco em BC, transicao igual a igual ou escrita|leitura ou sem recurso, heap nao visivel, CopyBufferRegion passando do fim; S_OK para lista vazia, UAV global, recurso destruido antes do Close, reset enquanto grava. Com `VICTORY_HOST_TAIL=<n>` (nosso; 0 por padrao) o fail() do Close imprime os ultimos comandos NOSSOS por fio (barreiras, copias, marcas do close) |
 | Rastro de comandos numa quebra | `-Switches "...;VICTORY_LIST_TAIL=512"`: o `fail()` imprime os últimos comandos traduzidos de cada fio; minidump em `<target>\diag\crash-<pid>.dmp`, pilhas com `cdb -z <dmp> -y <pasta do pdb> -c ".lines; ~*kn 40; q"` e `tools\dumpthreads.py` / `threadwith.py` / `framefind.py` |
 | Amostrador do sistema | `sysmon.ps1` → `runs\<run>\sys.csv` (CPU, RAM, GPU, VRAM a cada 2 s) |
 | Histórico | `runs\history.csv`, uma pasta por run em `runs\` |
@@ -253,6 +254,15 @@ chegam ao Python como sequências de escape (`\t` vira TAB, `\v` vira tabulaçã
 "D:\victory-data" ficaram com caracteres de controle no HIPOTESES.md). Texto com caminho Windows entra pela
 ferramenta de escrita de arquivo ou por `bytes([92])`; nunca dentro de string Python em heredoc.
 
+33. **Comando suspeito de recusa se mede na sonda antes de se raciocinar.** Medido em 01/12: a queda "a host command
+    list did not close" (4 em ~75 runs, mais 4 em 25 no dia) rendeu um dia de hipóteses - índice fora da faixa, referência
+    emprestada, corrida de tradução, fechamento duplo, alocador reposto - todas descartadas por uma sonda de cem linhas
+    (`runs\state\closeprobe`) ou por um detector no exe. O que a achou: o rastro dos comandos NOSSOS na lista
+    (`VICTORY_HOST_TAIL`) mostrou a cópia para a gêmea BC7, e a sonda a recusou com os comandos exatos (U1). Ordem:
+    (a) rastro do que a camada gravou, não só do que o título pediu (o `LIST_TAIL` mostra as chamadas do título; o
+    `HOST_TAIL`, as nossas - inclusive as que o título não pediu: gêmeas, zeros, envios, passos do close); (b) a sonda
+    com os comandos exatos; (c) só então o conserto, medido na sonda antes de ir para o exe (V1/V2: bytes iguais).
+
 ## Fontes externas
 
 - Repositório `Marvisak/VIctory` (issues e PRs). Remotes locais: alfycs, andy, belobug, bittertea, fqy, fxceless,
@@ -273,7 +283,7 @@ continuam valendo (RT sempre on; nada capado; tudo em D:; launcher so' muda com 
   cheia; menu F1 salvo por cima). `JOGAR-C22.bat` e' o mesmo. C19, C18 e C11-C14 sao referencias.
 - C22 = ramo `local/nvidia-rt20` (worktree `wt-nvidia-fork20`, exe em `target-nvidia-fork20\diag`, cache
   `D:\victory-data\cache-nvidia-fork20` = copia da C19, 22,1 GB) = rt17 + a216d59a2, 2387c491b, 558872b4a,
-  5b4f93e6b, 8ce93692c, 9867570ca:
+  5b4f93e6b, 8ce93692c, 9867570ca, 87a05ffd1, 0b208e131, e3e48c853, 7eaedc552, 17f06a2a1:
   (1) `copy_texture_region` e `typed()` seguram o Arc<HostTexture> das duas texturas ate' o fim da chamada - `host_resource()`
   emprestava uma referencia de dentro de um Arc que ele mesmo soltava, e a copia morria quando outro fio a substituia
   (mais niveis, crescida) ou a solta por ociosidade, com a substituida liberada 1 s depois; (2) nenhuma copia e' gravada
@@ -282,22 +292,32 @@ continuam valendo (RT sempre on; nada capado; tudo em D:; launcher so' muda com 
   elemento tem o mesmo tamanho em bytes e a origem cabe no destino: as 22 de atlas por run, H97; sonda do Close); (4) a guarda no ENVIO (`record_upload`): nenhuma copia do staging nomeia nivel que
   a copia nao tem nem bytes alem do buffer de envio (a copia NOSSA gravada dentro da primeira copia do titulo);
   (5) 'a list is closed once' (9867570ca): o segundo fechamento espera o primeiro - descartado como causa (a sonda
-  mediu E_FAIL, nao 0x80070057, no duplo fechamento) e mantido por ser inofensivo.
+  mediu E_FAIL, nao 0x80070057, no duplo fechamento) e mantido por ser inofensivo;
+  (6) O CONSERTO (7eaedc552): a copia para a GEMEA COLOCADA de outro formato de bloco (visao BC7 sobre a memoria duma
+  BC3: placed_twins) vai por um buffer da placa - o runtime recusa a copia textura -> textura entre BC7 e BC3
+  (0x80070057 no Close) e aceita pelas duas copias com buffer, cada lado com o seu footprint (sonda: 65.536 bytes
+  lidos de volta iguais). E' a causa da queda 'a host command list did not close'.
 - A QUEDA: "host GPU failure: a host command list did not close (0x80070057)" - 4 em ~75 runs (H70, H83, H91, H93), sempre
   entre 106 e 133 s de mundo. O rastro (LIST_TAIL=512, run 20261201-012256) = o bake do titulo: nove CopyTextureRegion
   textura -> textura, destino niveis 0-8 <- origem niveis 3-11, duas listas seguidas, a segunda recusada. Causa provavel
   (nao provada): a referencia emprestada de uma copia ja' liberada (run 20261201-013954 leu uma vtable do D3D12Core no
   lugar da textura de origem). O mesmo emprestimo esta' nos outros 46 pontos de `host_resource()`: relato ao fork, secao L.
-- ESTADO HONESTO DA QUEDA (01/12 05:10): A CAUSA NAO ESTA' PROVADA e a queda NAO foi consertada: veio em 3 de 16 runs
-  do dia sem o debug layer (H93, H96, H107 - este com as cinco guardas no exe, aos 109 s) e em 0 de 11 com ele (4 do fork,
-  H105, H108, H109, H111-H113): e' dependente de tempo. A SONDA DO CLOSE (runs/state/closeprobe) mediu o que o runtime
-  recusa com 0x80070057: copia inteira cuja origem tem mais bytes que o destino, formatos de elemento diferente, indice
-  fora da faixa, caixa fora do bloco em BC, transicao igual a igual, subrecurso inexistente, heap nao visivel,
-  CopyBufferRegion passando do fim (sem exigir alinhamento); duplo fechamento = E_FAIL. Todo comando da lista que recusa
-  (o bake: 9+9 copias 0-8 <- 3-11) e' valido por essas regras. Hipotese vigente: DUAS THREADS GRAVANDO NA MESMA LISTA
-  (o desenho fino: Recording::drop devolve a lista de tras ao BACKS enquanto a fila de submissao ainda a le em
-  detach_parts; relato, secao M). Para retomar: flag de dono na lista de tras ou um rastro por lista que nomeie os dois
-  fios; a serie com o debug layer nao serve (ele a esconde).
+- A QUEDA "a host command list did not close (0x80070057)" ESTA' CONSERTADA (01/12 06:40). A CAUSA: no laco das gêmeas
+  colocadas de copy_texture_region a camada gravava uma copia textura -> textura para a gemea de OUTRO formato de bloco
+  (visao BC7 sobre a memoria duma BC3), que o runtime do PC recusa; so' quando a visao ja' tinha sido feita antes da
+  copia (1 em 5 runs), e nunca com o debug layer (gravacao lenta: a visao vem depois). ACHADA pelo rastro dos comandos
+  nossos (VICTORY_HOST_TAIL=96, run 20261201-060041) e pela sonda do Close (runs\state\closeprobe: U1 a copia para a
+  gemea BC7 <- BC3 = 0x80070057; U3 a lista inteira do rastro = 0x80070057; V1/V2 a passagem por buffer = S_OK com os
+  bytes iguais). VALIDADA: H125-H134 (modo 4K, 170 s, sem debug layer) = 10 runs, zero recusas (antes, no mesmo formato:
+  2 em 10), a linha "a copy into a placed twin of another format goes through a buffer" em todas; H135 = a run completa
+  na configuracao do jogador. No caminho ficaram descartados COM EVIDENCIA: fechamento duplo, reset enquanto grava, reset
+  enquanto a GPU executa, recurso destruido antes do Close, corrida de traducao/detach/drop/reset (detector de dono
+  calado na queda), indice fora da faixa, envio fora do buffer.
+- O QUE FALTA EM ESTABILIDADE: a REMOCAO DE DISPOSITIVO (0x887A0006, "the device was lost before fence value"):
+  10 em 24-25/11, 1 em 29/11, 1 em 44 runs de 01/12 (H132: quadro 1949, quatro pipelines ligados ali - runs\suspects.txt;
+  os mesmos shaders rodam em toda run). Classe anterior a' C22, sem relacao com a gemea. Para cacar: build de diagnostico
+  da C22 (target-nvidia-fork20-diag; recompilar com o conserto) com VICTORY_D3D12_DRED=light no modo 4K.
+- Medido com o exe final (17f06a2a1): H125-H134 (modo 4K, 21,5-22,1 nas de 170 s) e H135 (configuracao do jogador).
 - Medido com o exe final (9867570ca): H110 (modo 4K) e H114 (configuracao do jogador) - ver HIPOTESES.
 - Medido (H100 e H101, zero falhas, 255-259 s de mundo, guarda sem um aviso, fila de PSOs pico 0): 23,5 / 23,4 de mediana;
   por faixa 29,9 / 23,7 / 20,7; preparo 20,9 ms (H92 = C19: 24,3; 29,9 / 24,9 / 21,7; preparo 21,0). Os consertos nao

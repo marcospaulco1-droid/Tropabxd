@@ -2695,6 +2695,22 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - VALIDACAO (H125+): modo 4K, 170 s, sem debug layer; CRITERIO: a linha "a copy into a placed twin of another format
   goes through a buffer" em toda run e zero quedas em 10 (antes: 4 quedas em 25 runs hoje).
 
+## H125 - H135 - VALIDACAO DO CONSERTO: ZERO RECUSAS EM 10, E O EXE FINAL NA CONFIGURACAO DO JOGADOR (01/12 06:40-07:25)
+- H125 a H134 (C22 @ 17f06a2a1, modo 4K, 170 s, sem debug layer): 10 runs - 9 limpas (21,1-22,1) e UMA remocao de
+  dispositivo (H132, run 20261201-070657: 0x887A0006 "the device was lost before fence value" aos 81 s; o ultimo quadro
+  observado e' o 1949 e nele quatro pipelines foram ligados pela primeira vez - mesh 59874b28fd64363d, pixel
+  ee78da6862364ddd, mesh 69b5e0963916727e, pixel 3c62430c3db42328 - os mesmos shaders rodam em toda run limpa; 20 s
+  DEPOIS das passagens por buffer, com quadros normais no intervalo; classe anterior a' C22: 10 em 24-25/11, 1 em 29/11;
+  runs\suspects.txt). ZERO recusas de Close (antes do conserto, no mesmo formato: H117 e H122 em 10).
+- A linha "a copy into a placed twin of another format goes through a buffer of the card's" aparece 16 vezes ou mais em
+  TODAS as runs - o caso que derrubava a lista acontece em toda run e agora passa; 0 "no buffer on the card", 0 "another
+  layout through a buffer".
+- H135 (run 20261201-072052; o exe final, QUALIDADE SEM FG com 12 fios, 300 s; PC com 28% fora): 26,3 FPS DE MEDIANA
+  (o melhor numero da configuracao), faixas 29,9 / 26,2 / 22,7, quadro 38,2 ms, ZERO falhas, 16 passagens por buffer.
+  Este e' o exe do JOGAR.bat.
+- O JOGADOR TESTOU (01/12 de manha, "dei uma jogada pra testar"): sem queda; viu texturas carregando na penultima
+  cutscene e texturas distantes piscando (sumindo e voltando) no barco - a frente da sala da placa / solta-e-refaz.
+
 ## A PAREDE HOJE (C22, H57-H114; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho

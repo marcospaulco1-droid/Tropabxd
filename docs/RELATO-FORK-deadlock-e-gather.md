@@ -282,3 +282,46 @@ What we added and keep (`local/nvidia-rt20`: a216d59a2 2387c491b 558872b4a 5b4f9
 call and `typed()` hold both copies' `Arc`s; no copy is recorded past the copy's subresources; no upload is recorded past
 its buffer; `alike` tells; a list is closed once (never seen to be needed). None of it changed the refusal's rate as far
 as sixteen runs can say.
+
+## N) Found: the refusal at the bake's list is the copy into a placed twin of another block format (BC7 over BC3)
+
+**What the refused list held** (run 20261201-060041, `VICTORY_HOST_TAIL=96`: the last commands of ours a thread recorded
+into host lists - barriers by their states and resources, copies by both resources and subresources - printed by the
+failure; our build, `local/nvidia-rt20` 0b208e131): nine copies of zeros into a 256x256 BC3 of 9 levels; two transitions
+on it (COPY_DEST -> COPY_SOURCE -> COPY_DEST); nine copies of the title's, level k of the 256x256 BC3 <- level k+3 of a
+2048x2048 BC3 of 12 levels; **seven copies into the twin: a 256x256 BC7 of 7 levels, level k <- the same BC3 level k+3**;
+a global UAV barrier (the title's barrier group); `Close`. Nothing else: the thread had one translator (the owner flag
+of section M told nothing), nobody detached, reset or dropped the list meanwhile.
+
+**The probe** (`runs/state/closeprobe`, now with the exact commands): the twin's seven copies alone are refused with
+0x80070057; the zeros alone close; the whole list as the tail shows it is refused. The rule is not "equal element size"
+as section M said from BC3 <- RGBA32: a copy between two block formats of different families (BC7 and BC3, both 16 bytes
+a block) is refused; one between a compressed and a plain format of equal element size is taken. `placed_twins`' own
+comment names the case - "a BC7 view of 9 levels over the same memory that the face samples: on the console those are
+the same bytes" - and records the copy between the textures.
+
+**Why one run in five**: the twin exists only when the BC7 view was made before the copy (`texture_at` on the view's
+first use). When it was not, there is no copy into it and the list closes. With the debug layer recording is slower,
+the view is made later still, and eleven runs closed.
+
+**Ruled out on the way, each by the probe**: a second `Close` (E_FAIL, not 0x80070057); `Reset` of the allocator or the
+list while it records (refused at the call and ignored; the later `Close` is S_OK); the allocator reset while the GPU
+still runs the list (taken, and the later `Close` S_OK); a resource of a recorded command destroyed before `Close`
+(S_OK, three kinds); an empty list, a list with one global UAV barrier (S_OK); a transition to a write state combined
+with a read state, or with bits that are no state, or without a resource (0x80070057 - none of them in the list).
+
+**The fix** (7eaedc552, + the count 17f06a2a1): when the twin's format is not the source's, the copy goes through a
+buffer of the card's, as `record_twin_copy` does for the stencil planes: the source's level into a device-local buffer
+with the source's footprint, the buffer into the twin's level with the twin's footprint, the buffer transitioned
+COPY_DEST -> COPY_SOURCE -> COMMON, made here and kept by the list until its reset. Measured on the probe first: the
+list closes, and 65,536 bytes read back from the BC7 twin equal the source's.
+
+**Runs since** (4K mode, 170 s, no debug layer, H125-): the line "a copy into a placed twin of another format goes
+through a buffer of the card's" comes 16 times and more in every run, so the case is met each time, and none was
+refused. The count of these copies before the first second of the world's half minute says the twins of other formats
+are made all the time, not at the bake only; before the fix each of those lists closed only because its twin was not
+there yet.
+
+**For the main**: `copy_texture_region`'s twin loop needs the same, or `placed_twins` should not match a twin of another
+format family for a copy between textures. The host tail (`VICTORY_HOST_TAIL`) and the owner flag are worth keeping as
+they are off by default: the tail is what ended a day of looking.

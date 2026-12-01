@@ -1,0 +1,10 @@
+# Suspeitos de prender a GPU (regra 20): hash do pipeline + evidencia. Um por linha.
+# 2026-12-01 H132 (run 20261201-070657, C22 @ 17f06a2a1, modo 4K): DEVICE_REMOVED 0x887A0006 aos 81 s de mundo; o ultimo
+# quadro observado e' o 1949 e nesse quadro quatro pipelines foram ligados pela primeira vez (10:08:29.001-.012):
+59874b28fd64363d  mesh  5960 B  ligado no quadro 1949 (o ultimo) da run 20261201-070657; dispositivo perdido em seguida
+ee78da6862364ddd  pixel 7628 B  ligado no quadro 1949 (o ultimo) da run 20261201-070657; dispositivo perdido em seguida
+69b5e0963916727e  mesh  3420 B  ligado no quadro 1949 (o ultimo) da run 20261201-070657; dispositivo perdido em seguida
+3c62430c3db42328  pixel 2204 B  ligado no quadro 1949 (o ultimo) da run 20261201-070657; dispositivo perdido em seguida
+# Os mesmos quatro estagios aparecem em toda run por volta do minuto 1:30 (dois pares mesh+pixel de 3420/2204 B): so' nesta
+# run o dispositivo se perdeu. Classe anterior a' C22 (10 remocoes em 24-25/11, 1 em 29/11), sem relacao com a passagem por
+# buffer da gemea (20 s antes; os quadros seguiram normais entre ela e a perda).
