@@ -2554,6 +2554,15 @@ pub(crate) struct HostList {
     /// ([`HostList::leave_open`]): that reset finds nothing to undo. The
     /// list's title calls and epoch then, each plus one (0: not left open).
     left_open: [std::sync::atomic::AtomicU64; 2],
+    /// 0 while the list records; 1 while a thread is in [`HostList::close`];
+    /// 2 once it closed. A second caller waits for the first and leaves the
+    /// list to it: closed twice, the second `Close` is refused (0x80070057,
+    /// "a host command list did not close": the runs that ended at 106-133 s,
+    /// with no command of the title's or of ours invalid).
+    closing: std::sync::atomic::AtomicU32,
+    /// The thread that took [`HostList::close`] (its name), for the telling
+    /// when a second one comes.
+    first_closer: std::sync::Mutex<Option<String>>,
     /// A mesh pipeline is bound on the list ([`HostList::leave_mesh`]).
     mesh_bound: std::sync::atomic::AtomicBool,
     /// The times the rest pipeline was bound in place of a mesh pipeline
@@ -8250,6 +8259,8 @@ impl Host {
                 upscale: std::sync::atomic::AtomicU64::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 left_open: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
+                closing: std::sync::atomic::AtomicU32::new(0),
+                first_closer: std::sync::Mutex::new(None),
                 mesh_bound: std::sync::atomic::AtomicBool::new(false),
                 rests: std::sync::atomic::AtomicU64::new(0),
                 _alive: Counted::new(),
@@ -11503,6 +11514,29 @@ impl HostList {
     }
 
     pub(crate) fn close(&self) {
+        if self.closing.swap(1, Ordering::AcqRel) != 0 {
+            // Another thread is closing it, or closed it: the first close is
+            // the list's; the second would only be refused.
+            let began = std::time::Instant::now();
+            while self.closing.load(Ordering::Acquire) == 1 && began.elapsed() < std::time::Duration::from_secs(2) {
+                std::hint::spin_loop();
+            }
+            static TWICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = TWICE.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 8 || n.is_power_of_two() {
+                tracing::warn!(
+                    times = n,
+                    state = self.closing.load(Ordering::Acquire),
+                    first = ?self.first_closer.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                    second = ?std::thread::current().name(),
+                    waited_us = began.elapsed().as_micros() as u64,
+                    "a host list is closed twice: the second close is left out"
+                );
+            }
+            return;
+        }
+        let this = std::thread::current();
+        *self.first_closer.lock().unwrap_or_else(|e| e.into_inner()) = this.name().map(str::to_owned);
         let _closing = crate::timeline::span("closing a host list");
         self.left_open[0].store(0, Ordering::Release);
         self.flush_indirect();
@@ -11547,6 +11581,7 @@ impl HostList {
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
         }
+        self.closing.store(2, Ordering::Release);
     }
 
     /// `work` finds, on a thread of ours, refreshes that belong at this
@@ -11681,6 +11716,8 @@ impl HostList {
     pub(crate) fn reset(&self) {
         // Before the epoch moves on below.
         let left_open = self.still_left_open();
+        self.closing.store(0, Ordering::Relaxed);
+        *self.first_closer.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.changed_something();
         self.holding.store(false, Ordering::Relaxed);
         self.has_placed.store(false, Ordering::Relaxed);

@@ -2161,6 +2161,7 @@ extern "system" fn copy_texture_region(
         let _upload; // keeps the source alive while this call records it
         // A texture source: the host texture itself, its index checked there ([`sub_held`]).
         let mut source = None;
+        #[allow(unused_assignments)] // a buffer source leaves it None, unread
         let mut src_copy = None;
         #[cfg(feature = "diagnostics")]
         let mut read = None;
