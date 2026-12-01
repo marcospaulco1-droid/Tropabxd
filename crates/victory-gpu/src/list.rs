@@ -1918,13 +1918,6 @@ fn sub_held(t: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, sub: u64) 
     sub < u64::from(d.MipLevels.max(1)) * layers.max(1)
 }
 
-/// [`sub_held`] of the host texture behind `raw` (no reference taken).
-#[cfg(windows)]
-fn sub_held_raw(raw: *const std::ffi::c_void, sub: u64) -> bool {
-    // SAFETY: the interface pointer of a live host texture the location names.
-    sub_held(unsafe { &*raw.cast::<windows::Win32::Graphics::Direct3D12::ID3D12Resource>() }, sub)
-}
-
 /// A copy left out for naming a subresource its host copy does not hold
 /// ([`sub_held`]): the first eight times and then at powers of two, with both
 /// textures as the title and the host have them.
@@ -1939,7 +1932,7 @@ fn copy_index_left_out(
     src_sub: u32,
     src_at: u64,
     to: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
-    from: *const std::ffi::c_void,
+    from: Option<&windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
 ) {
     use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
     static LEFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1952,8 +1945,6 @@ fn copy_index_left_out(
         let d = unsafe { t.GetDesc() };
         format!("{:?} {}x{} f{} mips {} array {}", d.Dimension, d.Width, d.Height, d.Format.0, d.MipLevels, d.DepthOrArraySize)
     };
-    // SAFETY: as `sub_held_raw`.
-    let other = unsafe { &*from.cast::<ID3D12Resource>() };
     tracing::warn!(
         times = n,
         ?dst,
@@ -1965,7 +1956,7 @@ fn copy_index_left_out(
         src_at,
         src_held_from = held_base(src),
         host_dst = %shown(to),
-        host_src = %shown(other),
+        host_src = ?from.map(|t| shown(t)),
         "{what} names a subresource its host copy does not hold: left out"
     );
 }
@@ -2066,6 +2057,8 @@ extern "system" fn copy_texture_region(
         // Both sides are the same subresource of one host texture (set below).
         let mut same = false;
         let _upload; // keeps the source alive while this call records it
+        // A texture source: the host texture itself, its index checked there ([`sub_held`]).
+        let mut source = None;
         #[cfg(feature = "diagnostics")]
         let mut read = None;
         if src.kind == FOOTPRINT {
@@ -2117,6 +2110,15 @@ extern "system" fn copy_texture_region(
                 ensure_state(list, src.resource, COPY_SOURCE);
             }
             from.resource = texture.as_raw().cast_const().cast();
+            // Its index against the copy as it is now ([`sub_held`]): a copy
+            // naming a subresource the copy does not hold made the list not
+            // close (0x80070057; the tail of run 20261201-012256 at 110 s).
+            // Checked on the texture the copy records, as `title_written` reads it.
+            if !sub_held(texture, src_at) {
+                held_left_out("a texture region copy", dst.resource, src.resource);
+                return;
+            }
+            source = Some(texture);
         }
         #[cfg(feature = "diagnostics")]
         laps.lap(1);
@@ -2171,8 +2173,9 @@ extern "system" fn copy_texture_region(
             SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return;
         }
-        // Both indices against the copies as they are now ([`sub_held`]).
-        if !sub_held(&to, dst_at) || (src.kind != FOOTPRINT && !sub_held_raw(from.resource.cast(), src_at)) {
+        // The destination's index against the copy as it is now ([`sub_held`];
+        // the source's was taken in its own branch, on the texture it names).
+        if !sub_held(&to, dst_at) {
             copy_index_left_out(
                 "a texture region copy",
                 dst.resource,
@@ -2182,7 +2185,7 @@ extern "system" fn copy_texture_region(
                 src.footprint.offset as u32,
                 src_at,
                 &to,
-                from.resource.cast(),
+                source,
             );
             return;
         }
@@ -2363,7 +2366,7 @@ extern "system" fn copy_texture_region(
                     src.footprint.offset as u32,
                     src_at,
                     &other,
-                    from.resource.cast(),
+                    source,
                 );
                 continue;
             }
