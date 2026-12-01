@@ -54,7 +54,7 @@ Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RT
 | Censo da placa por pipeline | run com `-Switches "...;VICTORY_CARD_METER_PIPELINES=1"` (medidor custa ~30% do fps: run de medição) e `python tools\cardpipes.py <run>` — ms por quadro, ligações por quadro e µs por ligação de cada pipeline, e o histograma por custo de cada ligação |
 | Quem gasta o CPU | `python tools\procs.py --out runs\<run>\procs.csv --segundos 320` (por processo: total, kernel, interrupção, DPC e os processos que mais cresceram) e `python tools\threads.py --pid <victory.exe> --segundos 280 --out runs\<run>\threads.csv` (tempo de **CPU** por fio, com o nome dos fios nossos: `victory-submit`, `victory-list-N`, `victory-relay`…; tempo de CPU não muda com preempção) |
 | Árvore nova no pipeline | `python tools\add_tree.py <nova> <origem> <pasta da worktree> <pasta do target> <cache> "<comentário 1>" ...` — clona a entrada da origem (regra 26: cópia, âncoras contadas, grava no fim) e põe o nome nas cinco listas |
-| Lançadores do jogador | `JOGAR-C11.bat` (base oficial), `JOGAR-C12.bat`, `JOGAR-C13.bat` e `JOGAR-C14.bat` (candidatas; `tools\jogar-c1N.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo). A melhor medida em 30/11 é a C14 (20,8 com o PC quieto) |
+| Lançadores do jogador | **`JOGAR.bat` = base oficial** (hoje a C14; `tools\jogar-c14.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo). `JOGAR-C14.bat` é o mesmo; `JOGAR-C11.bat`, `-C12`, `-C13` são referências das árvores anteriores |
 | Porta de máquina quieta | `python tools\quietgate.py --max-fora 20 --espera 1500` antes de lançar — só devolve 0 quando uma amostra de 10 s mostra ≤ 20% do PC ocupado fora do nosso processo (em 30/11 as mesmas árvores fizeram 19–20,8 com 22–26% e 17,7–17,9 com 40–42%: o Chrome do jogador decide mais que a mudança testada) |
 | Rastro de comandos numa quebra | `-Switches "...;VICTORY_LIST_TAIL=512"`: o `fail()` imprime os últimos comandos traduzidos de cada fio; minidump em `<target>\diag\crash-<pid>.dmp`, pilhas com `cdb -z <dmp> -y <pasta do pdb> -c ".lines; ~*kn 40; q"` e `tools\dumpthreads.py` / `threadwith.py` / `framefind.py` |
 | Amostrador do sistema | `sysmon.ps1` → `runs\<run>\sys.csv` (CPU, RAM, GPU, VRAM a cada 2 s) |
@@ -262,8 +262,34 @@ As marcadas **[guarda]** são conferidas pelo `pipeline.ps1`, que recusa a run s
 - Fork público com imagem: `fxceless/victory-fork` (remote `fxceless`); README dele (2026-11-25): 2,5–4 fps,
   prólogo com textura/sol, interiores pretos, ray tracing ainda off.
 
+## Decisao permanente: base de jogo = C14, arvore `nvidiafork12` (30/11/2026 21:20, pedido explicito do jogador)
+Substitui a decisao de 29/11 no que diz respeito a BASE DE JOGO. As demais regras daquele bloco continuam (RT
+sempre on; nada capado; tudo em D:; registro e reboot sao decisao do jogador; nao promover sem numero).
+- Pedido do jogador (30/11, "1, 2 e 3 pode fazer"): trocar a base oficial da C11 para a C14, fechar a aba pesada
+  do Chrome ao jogar e limpar o cache de driver das arvores antigas.
+- Onde: worktree `D:\VIctoryWorkspace\wt-nvidia-fork12`, ramo `local/nvidia-rt12` = a C13 (main 84bd61e2c +
+  cherry-picks) + PR #4493. Arvore `nvidiafork12` no `pipeline.ps1`; cache `D:\victory-data\cache-nvidia-fork12`
+  (livro de pipelines aquecido pelas runs do dia).
+- O JOGADOR ABRE O `JOGAR.bat` (entrada estavel da base oficial; hoje chama `tools\jogar-c14.ps1`: ambiente
+  efetivo da run 20261130-202907 = o da C12 + `VICTORY_SWEEP_AHEAD=0;VICTORY_REAPER=0;VICTORY_ASYNC_SWEEP=0` +
+  menu F1 salvo). `JOGAR-C14.bat` e' o mesmo; `JOGAR-C11.bat`, `-C12` e `-C13` ficam como referencia.
+- Medido neste PC com a maquina quieta (22-26% do CPU ocupado fora do jogo): C11 17,5; C12 18,3 (media de 4);
+  C13 19,6; C14 20,8 (run 202907; preparo 23,2 ms; refresco de texturas 2,4 ms), 0 falhas em 3 runs da C14 e 0 em
+  9 da C13. Com o Chrome do jogador pesado (40-42% do PC fora do jogo) as mesmas arvores fazem 17,7-17,9: a carga
+  externa decide mais que a arvore (regra 31) - toda run que vai ser comparada passa pela porta `quietgate.py`.
+- Candidatas NAO adotadas em 30/11: C15 (+ commit de streaming 57cde419c do PR #4553: paginas nao mapeadas -33%,
+  mas 1 quebra em 3 runs, "a host command list did not close" 0x80070057, run 205653) e C16 (+ PR #4242: neutra).
+  As arvores ficam registradas (`nvidiafork13`, `nvidiafork14`) para reproduzir a quebra com `VICTORY_LIST_TAIL=512`.
+- Cache de driver limpo em 30/11 (pedido do jogador): 59 pastas de arvores antigas (61 GB) apagadas de
+  `D:\Caches\D3DSCache`; ficaram as 6 arvores vivas (C11-C16; 5,8 GB). O cache e' por caminho do exe: arvore nova
+  copia os containers da arvore-mae (regra 30) em vez de esquentar do zero.
+- 60 FPS NAO FOI ATINGIDO e nao sai de switch: as paredes medidas em 30/11 estao em docs\HIPOTESES.md ("A PAREDE
+  HOJE") - o refresco das copias dos buffers no fio que submete (o P0 do fork), a placa (43-95 ms por quadro) e o
+  CPU de 6 nucleos. Todo ganho se reporta com numero; nao se promete 60.
+- Mudanca desta decisao exige novo pedido explicito do jogador.
+
 ## Decisao permanente: base de jogo = fork trustno1-coder/VIctory-NVIDIA (29/11/2026, pedido explicito do jogador)
-Substitui a decisao de 26/11 no que diz respeito a BASE DE JOGO. As demais regras daquele bloco continuam
+Substitui a decisao de 26/11 no que diz respeito a BASE DE JOGO (por sua vez substituida em 30/11 pela decisao acima). As demais regras daquele bloco continuam
 (nao promover por contagem; preservar controle visual; classificar recusas).
 - Pedido do jogador (29/11, 11:10, depois de ver a run 20261129-105823): "foi a MELHOR de todas ate agora" em
   textura e imagem; "importa tudo de melhoria de carregamento de textura pro nosso (...) ou comeca a usar ela

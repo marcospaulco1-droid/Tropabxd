@@ -1,7 +1,7 @@
 # Abre o jogo pela arvore C14 (nvidiafork12: a C13 + o PR #4493 - a textura vigiada sem escrita e' conferida a cada 64
 # quadros em vez de a cada 8, e os turnos de hash espalham por pagina) com o menu F1 salvo aplicado. O JOGAR-C14.bat
-# chama este script; e' a CANDIDATA com o melhor numero medido neste PC - a base oficial segue sendo a C11
-# (JOGAR-C11.bat) ate o jogador pedir a troca (AGENTS.md).
+# chama este script, e o JOGAR.bat tambem: e' a BASE OFICIAL DO JOGADOR desde 30/11 (pedido explicito, depois das
+# runs 200907 e 203521); as launchers C11, C12 e C13 ficam como referencia.
 # Medido em 30/11 (run 202907 com o PC quieto: 26% do CPU ocupado fora do jogo): mediana 20,8 - a C13 fez 19,6 com
 # 22% (H57) e 17,7 com 42% - , zero falhas; preparo do fio que submete 23,2 ms (C13: 29,3); refresco de texturas
 # 2,4 ms (7,4). Com o Chrome pesado a C14 fez 17,9-18,1 (a C13 na mesma carga: 17,7): a carga fora do jogo decide
@@ -60,7 +60,7 @@ Remove-Item Env:TERM -ErrorAction SilentlyContinue
 $env:NO_COLOR = '1'
 $env:VICTORY_CACHE_DIR = 'D:\victory-data\cache-nvidia-fork12'
 
-Write-Host "GTA VI pela camada VIctory C14 (nvidiafork12: a C13 + PR #4493 - CANDIDATA; a base oficial e' a C11): $exe"
+Write-Host "GTA VI pela camada VIctory C14 (nvidiafork12 - BASE OFICIAL): $exe"
 Write-Host "Menu F1 salvo aplicado: res=$Res dlss=$Dlss framegen=$(if ($FrameGen) { $timesWanted } else { 'off' }) fg_type=$FgType"
 Write-Host "Se o Chrome estiver aberto com algo pesado, feche: o jogo perde nucleos para ele."
 Write-Host "Fecha esta janela para encerrar o jogo."
