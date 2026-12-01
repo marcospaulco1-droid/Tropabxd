@@ -2294,7 +2294,34 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   dobro de amostras pesadas da H67), nao pela arvore: em carga igual ela ganha em todas as faixas pesadas. Promovida
   a base oficial pelas run 220700 e 221409: JOGAR.bat -> tools\jogar-c18.ps1 (C14 -> referencia).
 
-## A PAREDE HOJE (C18, H57-H76; medianas por quadro) E O CAMINHO PARA 60
+## C19 - nvidiafork17 (wt-nvidia-fork17, ramo local/nvidia-rt17) = a C18 + tres commits do PR #4480 - H77, H78, H79: A MELHOR DA NOITE
+- PR #4480 do fork (erickbobd, "Optimizations for RTX 5070 Ti + Ryzen 5 5600X": 119 commits, com conflito). Tres
+  aplicaram limpos sobre a C18: 929f25934 (VICTORY_SEND_COPIED_FIND), 1a802e5ed (o cache de DirectStorage
+  VICTORY_DSTORAGE_CACHE e o diagnostico VICTORY_REFRESH_TOP) e fce4d3985 (VICTORY_PAGE_SKIP); o da estatistica
+  do dstorage nao compilava (desreferenciava contadores que o main guarda como numeros) - consertado em 142e3d6ae.
+  Nove conflitaram (base de 26-27/11).
+- O CACHE DE DIRECTSTORAGE (VICTORY_DSTORAGE_CACHE=all) e' a resposta a pergunta do jogador de 30/11 ("em algum PR
+  resolveu carregar as texturas antes?"): "no console a unidade de descompressao infla zlib e desempacota BCPack
+  enquanto os dados chegam; aqui os workers fazem isso no CPU - uns tres dos doze fios logicos num trecho pesado,
+  com a espera de um pedido de ~0,5 s". A primeira sessao decodifica e guarda o resultado num pacote em
+  <cache>\dstorage (chave: BLAKE3 da identidade do arquivo, offset, tamanhos e opcoes; cada entrada com a soma dos
+  bytes, conferida em toda leitura; teto de 150 GB; escrita num fio proprio). Das seguintes em diante a leitura
+  repetida volta pronta.
+- H77 (fria; run 20261130-223232; PC quieto, 19% de carga externa): 22,3 - o melhor numero do dia; por faixa 26,4 /
+  22,4 / 21,5 / 16,2; quadro 44,8 ms. Zero falhas. A fila de texturas igual a da C14 (como esperado na fria).
+- H78 (quente; 20261130-223809; 16%): 21,8 (25,8 / 21,6 / 21,3 / 19,1). FILA DE TEXTURAS ADIANTADA (tools\queuecurve.py)
+  - aos 30 s: 46,8 mil enviadas e 11,8 mil passadas por pagina nao mapeada (C14: 38,6 mil e 19,9 mil; C19 fria: 35,2
+  mil e 19,8 mil); aos 40 s: 62,4 mil e 22,6 mil (C14: 54,4 mil e 31,5 mil); aos 120 s: 152 mil e 35,6 mil (C14: 110
+  mil e 38,7 mil). As paginas ficam mapeadas antes porque o dado chega sem decodificar.
+- H79 (quente; 20261130-224500; 21%; com gravacao): 21,5 (27,5 / 22,4 / 20,5 / 18,6). Piscar 4 de 427; duas "quedas
+  de luz" aos quadros 796-797 sao o cartel "Paradise" do proprio jogo escurecendo para a cena seguinte (visto quadro
+  a quadro em runs\20261130-224500\quedas-796.png), nao defeito.
+- TERMOS (mediana de todas as amostras, C14 -> C19): quadro 48,0 -> 44,8-46,2 ms; preparo 23,2 -> 21,0-23,2; copia de
+  volta 9,9 -> 9,3-10,2; resto 10,1 -> 8,6-10,3. O ganho da C19 sobre a C14 (+1,1 de mediana nas tres contra uma) e'
+  o das seis melhorias da C18 medido com a maquina parada. Pacote do cache: 14 GB depois da primeira sessao, 16 GB
+  depois da segunda (em D:). PROMOVIDA a base oficial as 23:00: JOGAR.bat -> tools\jogar-c19.ps1.
+
+## A PAREDE HOJE (C19, H57-H79; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
   40-44 ms por quadro em ~225 listas, 95% ocupada. 19,1-19,6 fps (H56/H57). A C12 fazia 17,9-18,8; a C11 17,5.

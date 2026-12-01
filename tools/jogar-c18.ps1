@@ -1,6 +1,5 @@
-# Abre o jogo pela arvore C18 (nvidiafork16) com o menu F1 salvo aplicado. O JOGAR.bat chama este script: e' a BASE
-# OFICIAL DO JOGADOR desde 30/11 a noite (pedido explicito do jogador, depois das runs 220700 e 221409); as launchers
-# C11, C12, C13 e C14 ficam como referencia.
+# Abre o jogo pela arvore C18 (nvidiafork16) com o menu F1 salvo aplicado. Foi a BASE OFICIAL DO JOGADOR entre
+# 30/11 22:25 e 23:00 (substituida pela C19: JOGAR.bat); fica como referencia, como as launchers C11, C12, C13 e C14.
 # A C18 = a C14 (main do fork de 30/11 + nossos consertos + PRs #4148 #4138 #4144 #4161 #4493) + seis PRs novos do fork:
 # #4635 (quadros mostrados em ritmo parelho: menos quadros longos e curtos alternados), #4639 (workers do
 # DirectStorage: 3 em prioridade normal em vez de 12), #4644 (espera de residencia so' para texturas - as esperas
@@ -68,7 +67,7 @@ Remove-Item Env:TERM -ErrorAction SilentlyContinue
 $env:NO_COLOR = '1'
 $env:VICTORY_CACHE_DIR = 'D:\victory-data\cache-nvidia-fork16'
 
-Write-Host "GTA VI pela camada VIctory C18 (nvidiafork16 - BASE OFICIAL): $exe"
+Write-Host "GTA VI pela camada VIctory C18 (nvidiafork16) - referencia; a base oficial e' a C19 (JOGAR.bat): $exe"
 Write-Host "Menu F1 salvo aplicado: res=$Res dlss=$Dlss framegen=$(if ($FrameGen) { $timesWanted } else { 'off' }) fg_type=$FgType"
 Write-Host "Se o Chrome estiver aberto com algo pesado, feche: o jogo perde nucleos para ele."
 Write-Host "Fecha esta janela para encerrar o jogo."
