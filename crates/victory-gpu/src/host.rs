@@ -190,20 +190,35 @@ pub(crate) fn vram_keep(budget: u64, used: u64) -> (u64, u64) {
 /// 85 and 95 %, as [`vram_keep`] was.)
 pub(crate) fn vram_keep_below(budget: u64, used: u64, line: u64) -> (u64, u64) {
     const KEPT_MS: u64 = 600_000;
-    const IDLE_MS: u64 = 5_000;
-    const SHORT_MS: u64 = 1_500;
+    // `VICTORY_TEXTURE_IDLE_MS` and `VICTORY_TEXTURE_SHORT_IDLE_MS` say the
+    // two times (5,000 and 1,500 as before). Measured on a 16 GB card whose
+    // other memory keeps the use 13 % over the line, where the short time
+    // rules all run: 105,000 copies let go as idle in 254 s, most made and
+    // uploaded again, each remaking a slot's grey frame (run 20261201-072052).
+    let (idle_ms, short_ms) = idle_times();
     if budget == 0 {
-        return (IDLE_MS, u64::MAX);
+        return (idle_ms, u64::MAX);
     }
     let step = budget / 100;
     let aim = line.saturating_sub(5 * step);
     if used < line.saturating_sub(2 * step) {
         (KEPT_MS, u64::MAX)
     } else if used < line + 5 * step {
-        (IDLE_MS, used.saturating_sub(aim))
+        (idle_ms, used.saturating_sub(aim))
     } else {
-        (SHORT_MS, used.saturating_sub(aim))
+        (short_ms, used.saturating_sub(aim))
     }
+}
+
+/// [`vram_keep_below`]'s two times, from `VICTORY_TEXTURE_IDLE_MS` and
+/// `VICTORY_TEXTURE_SHORT_IDLE_MS` (5,000 and 1,500: as before).
+#[cfg(windows)]
+fn idle_times() -> (u64, u64) {
+    static TIMES: OnceLock<(u64, u64)> = OnceLock::new();
+    *TIMES.get_or_init(|| {
+        let of = |name: &str, as_before: u64| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|ms| (500..=600_000).contains(ms)).unwrap_or(as_before);
+        (of("VICTORY_TEXTURE_IDLE_MS", 5_000), of("VICTORY_TEXTURE_SHORT_IDLE_MS", 1_500))
+    })
 }
 
 /// Effective idle timeout (in milliseconds) for VRAM-backed host textures,
