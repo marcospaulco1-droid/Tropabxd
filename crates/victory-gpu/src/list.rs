@@ -1854,16 +1854,18 @@ fn held_left_out(what: &str, dst: This, src: This) {
 #[cfg(windows)]
 fn typed(l: CopyLocation) -> Option<(CopyLocation, bool)> {
     const FOOTPRINT: u32 = 1;
-    let on_texture = crate::resource::host_resource(l.resource);
+    // The copy is held while its description is read: `host_resource` lends a
+    // reference into a copy it lets go of ([`copy_texture_region`]).
+    let on_texture = crate::resource::host_copy(l.resource);
     if l.kind <= FOOTPRINT && !(l.kind == FOOTPRINT && on_texture.is_some()) {
         return Some((l, false));
     }
-    let Some(texture) = on_texture else {
+    let Some(copy) = on_texture else {
         untyped(l, true, None);
         return None;
     };
     // SAFETY: a live texture.
-    let d = unsafe { texture.GetDesc() };
+    let d = unsafe { copy.texture.GetDesc() };
     let subs = u64::from(d.MipLevels) * u64::from(d.DepthOrArraySize);
     if u64::from(l.kind) >= subs {
         untyped(l, true, Some((d.Width, d.Height, d.MipLevels, d.DepthOrArraySize)));
@@ -2007,7 +2009,13 @@ extern "system" fn copy_texture_region(
         src_host.footprint.offset = src_at;
         #[cfg(feature = "diagnostics")]
         let mut laps = CopyLaps::new();
-        let Some(to) = crate::resource::host_resource(dst.resource) else {
+        // Both copies are held to the end of the call ([`held_copies`]):
+        // `host_resource` lends references into copies another thread may
+        // replace and let go of meanwhile, and a copy recorded with one that
+        // was gone named a resource that was not the texture's (the list did
+        // not close, 0x80070057, four runs between 106 and 133 s; run
+        // 20261201-013954 read a freed one).
+        let Some(dst_copy) = crate::resource::host_copy(dst.resource) else {
             // Texture to buffer: a read back. The list copies the texels
             // into a host buffer of ours; once it has run they go to the
             // title's buffer (`HostList::defer_read_back`).
@@ -2050,6 +2058,7 @@ extern "system" fn copy_texture_region(
             }
             return;
         };
+        let to = &dst_copy.texture;
         if unlike(dst.resource, src.resource) {
             return;
         }
@@ -2059,6 +2068,7 @@ extern "system" fn copy_texture_region(
         let _upload; // keeps the source alive while this call records it
         // A texture source: the host texture itself, its index checked there ([`sub_held`]).
         let mut source = None;
+        let mut src_copy = None;
         #[cfg(feature = "diagnostics")]
         let mut read = None;
         if src.kind == FOOTPRINT {
@@ -2091,9 +2101,11 @@ extern "system" fn copy_texture_region(
             }
             _upload = buffer;
         } else {
-            let Some(texture) = crate::resource::host_resource(src.resource) else {
+            let Some(copy) = crate::resource::host_copy(src.resource) else {
                 return;
             };
+            src_copy = Some(copy);
+            let texture = &src_copy.as_ref().unwrap().texture;
             // The same subresource of one host texture on both sides (two
             // title textures over one memory): not a copy the host allows.
             // The states and the copy are left out below; the rest is
@@ -2175,7 +2187,7 @@ extern "system" fn copy_texture_region(
         }
         // The destination's index against the copy as it is now ([`sub_held`];
         // the source's was taken in its own branch, on the texture it names).
-        if !sub_held(&to, dst_at) {
+        if !sub_held(to, dst_at) {
             copy_index_left_out(
                 "a texture region copy",
                 dst.resource,
@@ -2184,7 +2196,7 @@ extern "system" fn copy_texture_region(
                 src.resource,
                 src.footprint.offset as u32,
                 src_at,
-                &to,
+                to,
                 source,
             );
             return;
