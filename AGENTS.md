@@ -280,6 +280,8 @@ sempre on; nada capado; tudo em D:; registro e reboot sao decisao do jogador; na
 - Candidatas NAO adotadas em 30/11: C15 (+ commit de streaming 57cde419c do PR #4553: paginas nao mapeadas -33%,
   mas 1 quebra em 3 runs, "a host command list did not close" 0x80070057, run 205653) e C16 (+ PR #4242: neutra).
   As arvores ficam registradas (`nvidiafork13`, `nvidiafork14`) para reproduzir a quebra com `VICTORY_LIST_TAIL=512`.
+  C17 (`nvidiafork15` = C14 + seis PRs de refresh do fork: #4123 #4247 #4294 #4027 #4422 #4395): neutra (refreshes
+  9,3 -> 9,4 ms na mesma carga; H72), nao adotada.
 - Cache de driver limpo em 30/11 (pedido do jogador): 59 pastas de arvores antigas (61 GB) apagadas de
   `D:\Caches\D3DSCache`; ficaram as 6 arvores vivas (C11-C16; 5,8 GB). O cache e' por caminho do exe: arvore nova
   copia os containers da arvore-mae (regra 30) em vez de esquentar do zero.

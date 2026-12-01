@@ -2227,7 +2227,35 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   (9-15 ms; o P0 do fork, com plano de semanas), a placa (43-95 ms por quadro, 1.370 ligacoes por quadro sem
   passe dominante) e o CPU de 6 nucleos (250 ms de tempo de CPU por quadro na camada) - nenhuma e' troca de switch.
 
-## A PAREDE HOJE (C14, H57-H71; medianas por quadro) E O CAMINHO PARA 60
+## H72 - C17 = a C14 + SEIS PRs DE REFRESH DO FORK (run 20261130-212830, zero falhas, 267 s; carga externa ~40%): NEUTRA
+- nvidiafork15 (wt-nvidia-fork15, ramo local/nvidia-rt15) = C14 + PR #4247 (guard-first, opt-in), #4123 (lembrar por
+  sombra o veredito "nao copia nada" entre os flushes do lote - o autor mede "refreshes 28,0 -> 14,1-19,3 ms"),
+  #4294, #4027 (COPY_OPEN_UNLOCKED, ligado), #4422, #4395 (GetWriteWatch por reserva); o #4532 conflitou.
+- NA MESMA CARGA EXTERNA (~40%): refreshes 9,3 -> 9,4 ms; preparo 30,9 -> 29,9; passos das listas 17,5 -> 17,1;
+  fps pesado 16,7 -> 16,7; placa 45,0 -> 45,2 ms. O ganho que o autor do #4123 mediu nao aparece aqui: o nosso
+  "refreshes" ja' era 8-9 ms (o main ja' tem os carimbos sem trava e o memo), e 83% dos tells continuam sem nada a
+  copiar. NAO ADOTADA; a C14 segue como base oficial. (O VICTORY_GUARD_FIRST=1 fica como hipotese aberta: opt-in.)
+- CORRECAO DE FERRAMENTA: as tres reguas de refresh do tools\perframe.py estavam erradas desde a criacao (o log
+  diz "refreshes 9,2 in 37 flushes", sem "ms") e as linhas nao apareciam; corrigidas - os numeros acima sao os
+  primeiros medidos por elas: C13 11,8 ms; C14 8,4 (quieta) e 9,3 (carga); C17 9,4.
+
+## ONDE PARAMOS EM 30/11 (21:40) E O QUE E' PRECISO PARA 60
+- Base oficial do jogador: C14 (JOGAR.bat). Mediana 20,8 na abertura com o PC quieto; 10-17 fps limpos nas cenas
+  pesadas (placa 52-95 ms por quadro); 0 falhas em 3 runs da C14, 0 em 9 da C13.
+- Do C11 para a C14: +19% (17,5 -> 20,8) em um dia, por tres mudancas: os tres padroes do PR #4138 desligados
+  (+1), o PR #4493 (+1,2) e o ambiente da C12 (luz da agua, RT por hardware, POOL_SMALL).
+- As tres paredes, com numero: (1) o fio que submete: preparo 23 ms, dos quais refreshes 8-9 ms em ~40 flushes
+  de ~7 mil tells (83% sem nada a copiar) - o P0 do fork; (2) a placa: 39-45 ms na abertura, 52-95 na cena pesada,
+  em 1.370 ligacoes por quadro sem passe dominante; (3) o CPU: 250 ms de tempo de CPU por quadro na camada, em
+  6 nucleos que o titulo e o resto do PC tambem querem. Para 60 fps cada uma teria de cair 3-6x.
+- O que NAO resolveu (medido): sala de texturas 94%; niveis por demanda; copias parando na linha da fila;
+  VICTORY_D3D12_BACKGROUND=0 (recusado pelo runtime); seis PRs de refresh (C17); as runs longas nao mostram regime
+  melhor (a cena engorda). O que resolveu: livro de pipelines aquecido (tira as paradas no trecho ja' visto).
+- Proximo, por ordem: (a) os PRs de refresh GRANDES do fork quando entrarem no main (#4488, #4340, #3626, #2647,
+  #4526 GPU_OWNED) - cada um uma arvore candidata; (b) VICTORY_WAIT_SPIN=500 e VICTORY_GUARD_FIRST=1 (switches);
+  (c) teto de espera por pipeline (VICTORY_PIPELINE_WAIT_MS / SCREEN_WAIT_MS) para o jogador; (d) a quebra da C15.
+
+## A PAREDE HOJE (C14, H57-H72; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
   40-44 ms por quadro em ~225 listas, 95% ocupada. 19,1-19,6 fps (H56/H57). A C12 fazia 17,9-18,8; a C11 17,5.
