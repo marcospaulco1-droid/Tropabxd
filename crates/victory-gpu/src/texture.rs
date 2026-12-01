@@ -1633,6 +1633,27 @@ impl PreludeUpload {
     }
 }
 
+/// An upload's copy left out for naming what its resources do not hold
+/// (`record_upload`): the first eight times and then at powers of two.
+fn upload_left_out(resource: This, level: usize, levels: usize, sub: u64, mips: u16, array: u16, end: u64, source_bytes: u64) {
+    static TOLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n <= 8 || n.is_power_of_two() {
+        tracing::warn!(
+            times = n,
+            ?resource,
+            level,
+            levels,
+            sub,
+            mips,
+            array,
+            source_end = end,
+            source_bytes,
+            "an upload's copy names a subresource its host copy does not hold, or bytes past its buffer: left out"
+        );
+    }
+}
+
 fn record_upload(
     list: &HostList,
     resource: This,
@@ -1662,8 +1683,21 @@ fn record_upload(
     }
     crate::list::ensure_state(list, resource, COPY_DEST);
     let guarded = guard_upload(list, resource);
-    // The staging/plane upload buffer lives until the list is reset.
+    // What each copy names, against the two resources as they are now: a
+    // staging made for a copy of another shape (one made again from its
+    // small levels, for want of room) names a subresource the copy does not
+    // hold, or bytes past the upload buffer, and the list did not close
+    // (0x80070057; the bakes that ended runs 012256 and 024331, with no
+    // command of the title's to blame). Such a copy is left out and told.
+    // SAFETY: live resources.
+    let (held, source_bytes) = unsafe { (texture.GetDesc(), source.GetDesc().Width) };
     for (i, footprint) in staging.footprints.iter().enumerate() {
+        let sub = u64::from(staging.first - staging.level0 + i as u32);
+        let end = base + footprint.Offset + u64::from(footprint.Footprint.RowPitch) * u64::from(staging.rows[i]) * u64::from(footprint.Footprint.Depth);
+        if !crate::list::sub_held(texture, sub) || end > source_bytes {
+            upload_left_out(resource, i, staging.footprints.len(), sub, held.MipLevels, held.DepthOrArraySize, end, source_bytes);
+            continue;
+        }
         #[cfg(feature = "diagnostics")]
         {
             let f = footprint.Footprint;

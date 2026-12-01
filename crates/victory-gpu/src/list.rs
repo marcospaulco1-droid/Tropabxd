@@ -1912,7 +1912,7 @@ fn untyped(l: CopyLocation, left_out: bool, texture: Option<(u64, u32, u16, u16)
 /// from levels 3 to 11 of another texture, on the second of two such lists
 /// in a row, the first closed).
 #[cfg(windows)]
-fn sub_held(t: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, sub: u64) -> bool {
+pub(crate) fn sub_held(t: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, sub: u64) -> bool {
     use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D;
     // SAFETY: a live texture.
     let d = unsafe { t.GetDesc() };
@@ -2026,21 +2026,22 @@ fn alike(
 }
 
 /// [`alike`]'s complaint, told: the first eight times and then at powers of
-/// two, with both textures as the title has them. Whether the two extents
-/// differ (the copy is left out: the host refuses a whole one between levels
-/// of different sizes, at the list's close); anything else is recorded as
-/// asked, as before.
+/// two, with both textures as the title has them. Always false: the copy is
+/// recorded as asked. The host takes whole copies between subresources of
+/// other extents and formats (22 in run 20261201-025855, none of which ended
+/// a run before: the atlas and its bakes), so only the telling is ours.
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn copy_unalike(what: &str, misfit: (bool, String), dst: This, dst_sub: u32, dst_at: u64, src: This, src_sub: u32, src_at: u64) -> bool {
     static TOLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let extents = misfit.0;
+    let _ = extents;
     if n <= 8 || n.is_power_of_two() {
         tracing::warn!(
             times = n,
             why = %misfit.1,
-            left_out = extents,
+            extents_differ = extents,
             ?dst,
             dst_sub,
             dst_at,
@@ -2049,10 +2050,10 @@ fn copy_unalike(what: &str, misfit: (bool, String), dst: This, dst_sub: u32, dst
             src_sub,
             src_at,
             src_held_from = held_base(src),
-            "{what}: the two subresources differ as the host has them (extents: left out; else recorded as asked)"
+            "{what}: the two subresources differ as the host has them (recorded as asked)"
         );
     }
-    extents
+    false
 }
 
 extern "system" fn copy_texture_region(
