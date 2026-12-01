@@ -2598,6 +2598,39 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   minha) nao provam que ele a esconde (P = 44% so' por sorte). Vale insistir: H108+ = C22 em build de DIAGNOSTICO (pasta
   target-nvidia-fork20-diag; o exe do JOGAR.bat fica guardado) no modo 4K com VICTORY_D3D12_DEBUG=1, ate' a queda vir.
 
+## H108 / H109 / H110 - A SERIE COM O DEBUG LAYER E A GUARDA DE FECHAMENTO UNICO (01/12 04:15-04:40)
+- H108 e H109 (C22 em build de DIAGNOSTICO, modo 4K, VICTORY_D3D12_DEBUG=1): 16,3 e 15,8, as duas sem a queda e SEM
+  uma mensagem do runtime sobre CopyTextureRegion ou Close (so' os avisos de estado de buffers). Sao 7 runs limpas
+  com o debug layer (4 do fork, H105, H108, H109).
+- H110 (C22 release @ 9867570ca = + a guarda "a list is closed once", modo 4K): 19,0, sem a queda, e a guarda NAO
+  disparou ("a host list is closed twice" = 0).
+- CONTA CERTA (corrigindo a de H105): sem debug layer a queda veio em 3 de 16 runs hoje; com ele em 0 de 7. Teste exato
+  de Fisher: p ~ 0,5 - NAO ha evidencia de que o debug layer a esconda. A serie continua com runs de 170 s (a queda e'
+  sempre aos ~110 s de mundo).
+- A SONDA DO CLOSE (runs/state/closeprobe: programa minimo em Rust com o windows 0.62, release, sem debug layer; o que
+  o runtime recusa com 0x80070057 ao fechar a lista):
+    segundo Close numa lista fechada                    -> 0x80004005 (E_FAIL), NAO 0x80070057
+    copia inteira 256x256 <- 32x32 (mesmo formato)      -> S_OK   (destino maior: aceita)
+    copia inteira R16G16B16A16F <- R8G8B8A8              -> 0x80070057  (formato diferente: recusa)
+    subrecurso de origem 3 numa textura de 1 nivel      -> 0x80070057
+    caixa 2x2 numa BC1                                   -> 0x80070057  (caixa fora do bloco de 4: recusa)
+    transicao COMMON -> COMMON (antes == depois)        -> 0x80070057
+    transicao do subrecurso 7 duma textura de 1 nivel   -> 0x80070057
+    SetDescriptorHeaps com heap nao visivel aos shaders -> 0x80070057
+    bake certo (nivel k <- nivel k+3, BC3 2048, 9 copias) -> S_OK
+    nivel 0 duma 256/6 <- nivel 3 duma 2048/12 (256)    -> S_OK
+    nivel 9 (8x8) <- nivel 0 duma 256 (BC3)              -> 0x80070057  (origem MAIOR que o destino em BC)
+  Mais oito casos (K1-K8) fecham A REGRA da copia inteira: o tamanho em bytes do ELEMENTO dos dois formatos tem de
+  ser igual (bloco de 16 B do BC3 = texel de 16 B do RGBA32; 8 B do BC1 = 8 B do R32G32) E os bytes da origem nao podem
+  passar os do destino. BC3 2048 <- RGBA32 512 passa; BC1 5808 <- R32G32 330 passa (as 22 copias de atlas por run:
+  explicadas); BC3 8x8 <- BC3 32 recusa; RGBA 32 <- RGBA 256 recusa; R16F <- R8 recusa (elemento 8 contra 4); o bake
+  certo (nivel k <- nivel k+3, com ou sem caixa nula) passa; nivel 0 (2048) <- nivel 2 (512) passa.
+  Logo: (1) a queda NAO e' fechamento duplo (a guarda fica, inofensiva); (2) as copias do bake, como o titulo as pede,
+  sao validas pela regra - a recusa vem de uma copia NOSSA ou de uma barreira, nao das 18 do titulo;
+  (3) o que recusa e cabe na lista do bake sem aviso nenhum nosso: caixa de fit_copy fora do bloco (so' com Cut - nunca
+  visto), transicao igual a igual (nao achado no codigo), formato diferente numa copia NOSSA (envio do staging cujo
+  footprint tenha o formato antigo de uma copia refeita).
+
 ## A PAREDE HOJE (C22, H57-H103; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
