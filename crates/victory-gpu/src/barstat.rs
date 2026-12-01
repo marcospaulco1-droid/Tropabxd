@@ -92,6 +92,36 @@ pub(crate) unsafe fn rb(list: &ID3D12GraphicsCommandList, barriers: &[D3D12_RESO
             }
         }
     }
+    if crate::host::host_tail() > 0 {
+        for b in barriers {
+            // SAFETY: the type says which member is set.
+            unsafe {
+                let text = match b.Type {
+                    D3D12_RESOURCE_BARRIER_TYPE_TRANSITION => {
+                        let t = &b.Anonymous.Transition;
+                        format!(
+                            "transition {} sub {:#x} {:#x}->{:#x}",
+                            t.pResource.as_ref().map(|r| crate::host::said(&r.GetDesc())).unwrap_or_else(|| "no resource".to_owned()),
+                            t.Subresource,
+                            t.StateBefore.0,
+                            t.StateAfter.0
+                        )
+                    }
+                    D3D12_RESOURCE_BARRIER_TYPE_ALIASING => format!(
+                        "aliasing {:?} -> {:?}",
+                        b.Anonymous.Aliasing.pResourceBefore.as_ref().map(|r| crate::host::said(&r.GetDesc())),
+                        b.Anonymous.Aliasing.pResourceAfter.as_ref().map(|r| crate::host::said(&r.GetDesc()))
+                    ),
+                    D3D12_RESOURCE_BARRIER_TYPE_UAV => format!(
+                        "uav {}",
+                        b.Anonymous.UAV.pResource.as_ref().map(|r| crate::host::said(&r.GetDesc())).unwrap_or_else(|| "all".to_owned())
+                    ),
+                    _ => format!("barrier type {}", b.Type.0),
+                };
+                crate::host::host_op(text);
+            }
+        }
+    }
     // SAFETY: the caller's.
     unsafe { list.ResourceBarrier(barriers) };
 }

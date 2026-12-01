@@ -2464,6 +2464,64 @@ const BATCH_SPARES_KEPT: usize = 512;
 const BATCHES: u32 = 8;
 
 /// A host command list and its allocator, always used together.
+/// `VICTORY_HOST_TAIL=<n>`: the last `n` commands of ours each thread
+/// recorded into host lists ([`host_op`]: barriers by their states and
+/// resources, copies by their subresources), for the telling when a list
+/// does not close ([`HostList::close`]). 0 or unset: none.
+#[cfg(windows)]
+pub(crate) fn host_tail() -> usize {
+    static ON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_HOST_TAIL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0).min(256))
+}
+
+thread_local! {
+    static HOST_OPS: std::cell::RefCell<std::collections::VecDeque<String>> =
+        std::cell::RefCell::new(std::collections::VecDeque::new());
+}
+
+/// One command of ours, for [`host_tail`].
+#[cfg(windows)]
+pub(crate) fn host_op(text: String) {
+    let most = host_tail();
+    if most == 0 {
+        return;
+    }
+    HOST_OPS.with_borrow_mut(|ring| {
+        if ring.len() >= most {
+            ring.pop_front();
+        }
+        ring.push_back(text);
+    });
+}
+
+/// What [`host_op`] kept on this thread, oldest first.
+#[cfg(windows)]
+pub(crate) fn host_ops() -> String {
+    HOST_OPS.with_borrow(|ring| ring.iter().cloned().collect::<Vec<_>>().join("\n  "))
+}
+
+/// A texture as a line of a host tail makes it: dimension, extent, levels,
+/// array, format, flags.
+#[cfg(windows)]
+pub(crate) fn said(d: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC) -> String {
+    format!("{:?} {}x{} mips {} arr {} f{} flags {:#x}", d.Dimension, d.Width, d.Height, d.MipLevels, d.DepthOrArraySize, d.Format.0, d.Flags.0)
+}
+
+/// A copy of ours, for [`host_tail`]: both resources as they are, their
+/// subresources (a buffer's: its bytes at the offset) and the box.
+#[cfg(windows)]
+pub(crate) fn op_copy(what: &str, to: &ID3D12Resource, to_sub: u64, from: &ID3D12Resource, from_sub: u64, bx: Option<&D3D12_BOX>) {
+    if host_tail() == 0 {
+        return;
+    }
+    // SAFETY: live resources.
+    let (d, s) = unsafe { (to.GetDesc(), from.GetDesc()) };
+    let place = |d: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC, sub: u64| {
+        if d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER { format!("buffer {} bytes at {:#x}", d.Width, sub) } else { format!("sub {sub}") }
+    };
+    host_op(format!("copy {what}: {} {} <- {} {} box {:?}", said(&d), place(&d, to_sub), said(&s), place(&s, from_sub), bx.map(|b| [b.left, b.top, b.front, b.right, b.bottom, b.back])));
+}
+
 pub(crate) struct HostList {
     /// Its command allocator and when it was made ([`now_ms`]): with
     /// [`allocator_trim`] a reset now and then takes a new one, and the old
@@ -3223,6 +3281,7 @@ fn record_twin_copy(
         crate::resource::PLANES[1].fetch_add(1, Ordering::Relaxed);
     }
     let Some(through) = &twin.through else {
+        op_copy("twin (whole)", to, u64::MAX, from, u64::MAX, None);
         // SAFETY: an open list and two live textures.
         unsafe { list.CopyResource(to, from) };
         return;
@@ -11514,6 +11573,9 @@ impl HostList {
     }
 
     pub(crate) fn close(&self) {
+        if host_tail() > 0 {
+            host_op("close: begin".to_owned());
+        }
         if self.closing.swap(1, Ordering::AcqRel) != 0 {
             // Another thread is closing it, or closed it: the first close is
             // the list's; the second would only be refused.
@@ -11578,7 +11640,8 @@ impl HostList {
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
             fail(format_args!(
-                "a host command list did not close ({e}): a command recorded into it was invalid"
+                "a host command list did not close ({e}): a command recorded into it was invalid; the last host commands this thread recorded (VICTORY_HOST_TAIL):\n  {}",
+                host_ops()
             ));
         }
         self.closing.store(2, Ordering::Release);

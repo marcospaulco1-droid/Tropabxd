@@ -2498,6 +2498,7 @@ extern "system" fn copy_texture_region(
         }
         const _: () =
             assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
+        crate::host::op_copy("title", to, dst_at, source.unwrap_or(to), src_at, host_box.map(|b| unsafe { &*b }));
         // SAFETY: an open list; both locations in the host's layout, naming
         // live resources; the box is the title's (same layout).
         unsafe {
@@ -2586,6 +2587,7 @@ extern "system" fn copy_texture_region(
                 );
                 continue;
             }
+            crate::host::op_copy("twin", &other, location.footprint.offset, source.unwrap_or(to), src_at, twin_host_box.map(|b| unsafe { &*b }));
             // SAFETY: as above; the twin's subresource is as large as the
             // destination's (`crate::resource::host_target`), the box fitted to it.
             unsafe {
