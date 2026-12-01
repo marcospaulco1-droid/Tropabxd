@@ -2344,7 +2344,65 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - 20,2 com 32% de carga externa no meio (as tres da C19 com 10 fios fizeram 21,5-22,3 com 16-21%). O launcher do
   jogador ja' usa os 12; repetir com o PC quieto se precisar do numero.
 
-## A PAREDE HOJE (C19, H57-H79; medianas por quadro) E O CAMINHO PARA 60
+## H84 / H85 / H83 - PEDIDO DO JOGADOR (30/11 23:20): DLSS, GERACAO DE QUADROS 3x E 1080p NATIVO
+- H84 (run 20261130-232056; C19 + VICTORY_RENDER_1080P=1 + DLSS Quality; zero falhas): O DLSS ENGATA - "upscaling
+  DLSS on, frame generation off, scene at the quality scale"; "display 2560x1440 SDR, scene 1706x960 through the
+  title's FidelityFX path (quality)" ("VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size").
+  Mediana nativa 22,5; quadro 44,3 ms; preparo 29,6 (o DLSS custa CPU: +6 ms sobre o modo 4K nativo) e pouca
+  espera de placa (0,9 ms): a placa deixou de ser o limite.
+- H85 (run 20261130-232634; o mesmo + FG 3x: VICTORY_FRAMEGEN=1, X=3, sala 74; zero falhas): "DLSS on, frame
+  generation on"; 22,1 nativos -> ~66 fps NA TELA. Regra 16c: os gerados nao contam como fps.
+- H83 (run 20261130-233307; C19 + VICTORY_RENDER_1080P=1 sem DLSS: "display 2560x1440 SDR, scene 1920x1080"):
+  27,8 FPS NATIVOS em 21 amostras (o melhor numero real do dia, +29% sobre o modo 4K) - MAS O PROCESSO CAIU aos
+  112 s: "host GPU failure: a host command list did not close (0x80070057)" - a mesma classe da C15 (H70). No dump
+  (crash-30860) o fio victory-list-0 esta' no meio de um unwind (RtlVirtualUnwind2 com endereco de retorno zero):
+  foi ele que gravou o comando invalido; o nome do comando so' com o rastro (H87 com VICTORY_LIST_TAIL=512).
+  FICA FORA do launcher ate entender.
+- O JOGAR.bat (23:50): C19 + ambiente da H85 (DLSS Quality + FG 3x) + VICTORY_FULLSCREEN=1 (pedido: tela cheia),
+  com o menu F1 por cima. A estrada "1440" do menu deixou de mandar VICTORY_NATIVE_1440P=1 (quebra o titulo: H81).
+
+## A QUEIXA DAS TEXTURAS QUE SOMEM E VOLTAM (jogador, 30/11 23:40) - O MECANISMO ACHADO
+- Cada run traz: "slots shown after their texture's upload (VICTORY_SHOW_AFTER=1), since the start: 150000, 0.14
+  frames after they were asked for, the longest 3; the neutral texture meanwhile in 196438; 1645 not shown any
+  more by then". Ou seja: ~196 mil vezes por run uma ranhura MOSTROU A TEXTURA NEUTRA (cinza) enquanto a verdadeira
+  subia - 33 por quadro, por 1 a 3 quadros. Com FG 3x cada pisca dura 3 quadros na tela. E' o "flicam, varias somem
+  e voltam" em cutscene e in-game.
+- Por que: o upload de uma textura nova leva ~11 ms ("uploaded ahead of the lists: 10,9 ms from the asking until
+  they were there, the longest 121") e so' comeca quando o titulo escreve a ranhura da tabela; o draw que a le no
+  mesmo quadro pega a neutra. No console nao ha esta etapa: a GPU le a textura no lugar, na memoria unificada.
+- O PR #4602 do fork ataca isso (o codigo ja' esta' no exe da C19; o PR so' muda o launcher): VICTORY_KEEP_SHOWN=2
+  "mantem qualquer textura da mesma dimensao enquanto a nova sobe: o flicker caiu muito" (autor: 1.285.443
+  mostragens do cinza em 20 minutos sem ele). H86 mede com a linha "slots that showed a texture and were written
+  with another ... of another dimension".
+- A saida real e' comecar o envio ANTES da ranhura ser escrita (quando o dado da textura chega a memoria do titulo
+  pelo DirectStorage) - o "texture book" que nenhum fork tem pronto (PR #38, nao compilado). O cache de DirectStorage
+  (C19) ja' encurta a chegada do dado; falta o envio antecipado.
+
+## H86 / H89 / H88 / H87b - TEXTURAS QUE SOMEM E VOLTAM: O QUE AJUDOU E O QUE NAO AJUDOU (todas zero falhas)
+- CONTADORES (na configuracao do jogador: DLSS Quality + FG 3x + tela cheia), por run:
+    H85 (C19, sem KEEP_SHOWN=2)            21,8-22,2 fps | neutras 173.974 (129% das mostragens) | mantidas pelo KEEP 34.784
+    H86 (C19 + KEEP_SHOWN=2, carga 33%)    21,6         | neutras  73.587 ( 46%)                 | mantidas 336.315
+    H89 (o mesmo + TEXTURE_STAGE_MS=64)     19,4         | neutras  76.591 ( 49%)                 | devidas p90 3.153 (pior)
+    H88 (C20 + KEEP_SHOWN=2)                20,6         | neutras  62.271 ( 43%)                 | devidas max 4.139 (a menor)
+- VICTORY_KEEP_SHOWN=2 (PR #4602; o codigo ja' estava no exe): CONFIRMADO - as mostragens da neutra caem 57% com o
+  fps igual; entra no JOGAR.bat. VICTORY_TEXTURE_STAGE_MS=64: pior (19,4; fila igual) - fora. C20 (dez PRs
+  variados): neutra no fps (20,6 contra 21,6-22,2), neutras um pouco menores (43% x 46%): NAO promovida - fica
+  registrada (nvidiafork18) para reprisar quando os PRs entrarem no main.
+- AS NEUTRAS QUE RESTAM (~45%) SAO DE PRIMEIRA USO de cada textura: ~115 mil envios por run de ~119 mil texturas
+  vistas (as 94 mil que o titulo solta por run nao voltam: "let go as idle" = o jogo liberou a memoria). O passe
+  sobre as ranhuras roda uma vez por quadro (frame's pass e early pass); o envio "ahead" na fila de copia leva 6-11 ms
+  ate pousar e o flip da ranhura e' aplicado no passe seguinte. O draw que pediu a textura nesse quadro le neutro.
+  CONSERTO DE VERDADE = comecar o envio ANTES da ranhura ser escrita (quando o dado da textura chega a memoria do
+  titulo, ou quando o titulo cria o recurso) - e' recurso novo na camada (o "texture book" do PR #38, nunca
+  compilado); descrito para o fork na secao K do relato.
+- FERRAMENTAS: tools\queuecurve.py (fila de texturas run contra run), tools\texpop.py (A -> B -> A em blocos da
+  gravacao; pega tambem movimento de personagem: usar para achar quadros, nao como placar).
+- FRAMES DA H86 (pedido do jogador): rosto em close (fullres da H89, runs\20261201-001118\fullres\frame-00130.png)
+  com DLSS Quality (cena 1706x960) sai limpo: olhos, sobrancelhas, labios, fios de cabelo, sombra do RT. Em plano
+  geral (barco, personagens pequenos) o rosto e' pequeno por causa da cena de 960p e do monitor 1080p - nao e'
+  defeito de textura. O modo 4K (cena 1440p) e' o mais nitido e custa ~1 fps.
+
+## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
   40-44 ms por quadro em ~225 listas, 95% ocupada. 19,1-19,6 fps (H56/H57). A C12 fazia 17,9-18,8; a C11 17,5.

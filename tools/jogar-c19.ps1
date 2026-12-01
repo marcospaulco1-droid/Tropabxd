@@ -65,6 +65,11 @@ if ($Dlss -ne 'off' -and (Test-Path (Join-Path $sl 'sl.interposer.dll'))) {
 # Tela cheia sem borda (o menu F1 pode desligar: VICTORY_FULLSCREEN vazio la' nao manda aqui; use -Janela)
 if ($Janela) { $env:VICTORY_FULLSCREEN = '0' } else { $env:VICTORY_FULLSCREEN = '1' }
 
+# Menos "textura some e volta" (PR #4602 do fork; medido na H86): enquanto a textura nova de uma ranhura sobe, a
+# ranhura segue mostrando a que mostrava (qualquer uma da mesma dimensao) em vez do cinza neutro: as mostragens da
+# neutra caíram de 173.974 para 64.584-73.587 por run (-57%), zero falhas em tres runs.
+$env:VICTORY_KEEP_SHOWN = '2'
+
 # Sem TERM de shell Unix (a regra 7b: ANSI quebra o analyze)
 Remove-Item Env:TERM -ErrorAction SilentlyContinue
 $env:NO_COLOR = '1'
