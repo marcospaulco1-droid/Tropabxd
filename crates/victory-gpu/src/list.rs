@@ -2695,6 +2695,18 @@ fn through_a_buffer(
     }
     let Some(buffer) = buffer else { return };
     list.keep(&buffer);
+    static THROUGH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let through = THROUGH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if through <= 16 || through.is_multiple_of(1024) {
+        tracing::info!(
+            through,
+            twin = ?twin,
+            from_sub,
+            to_sub,
+            bytes = bytes_from,
+            "a copy into a placed twin of another format goes through a buffer of the card's"
+        );
+    }
     let subresource = |t: &ID3D12Resource, s: u64| D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: a borrowed pointer the location never releases.
         pResource: unsafe { std::mem::transmute_copy(t) },
