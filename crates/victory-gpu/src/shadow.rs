@@ -4125,7 +4125,7 @@ pub(crate) static MEMO_SAVED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// once: a copy notes and takes landings by one of them only.
 fn landed_fast() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::perf("VICTORY_LANDED_FAST", true))
+    *ON.get_or_init(|| crate::toggled!("VICTORY_LANDED_FAST"))
 }
 /// Since the last frame-rate line: bytes found to be a landing's alone, and
 /// bytes a landing was noted in that were the title's too.
