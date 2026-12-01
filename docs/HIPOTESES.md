@@ -2261,7 +2261,40 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   no laptop de 8 nucleos com SUBMIT_CORE_ALONE. Fora do launcher. Com isso acabam, por hoje, os switches com
   fundamento medido: a base oficial segue a C14 do jeito que esta'.
 
-## A PAREDE HOJE (C14, H57-H72; medianas por quadro) E O CAMINHO PARA 60
+## H74 - VICTORY_WAIT_RESIDENT=textures NA C14 (run 20261130-215422, zero falhas, 258 s; carga externa 29%): MECANISMO CONFIRMADO, fps DENTRO DO RUIDO
+- PR #4644 do fork (isgti07-hub, parte 1): so' texturas esperam a memoria nova da placa ficar mapeada; buffers
+  comuns nao. AQUI: "new card memory waited for until it is mapped" passou de 30.800-33.600 esperas e 6,3-6,8 s por
+  run (a maior 196-241 ms) nas tres runs da C14 para 800 esperas e 0,14 s (a maior 10 ms).
+- FPS 18,8 (carga externa 29%; a C14 fez 20,8 com 26% e 19,3 com 33%): as esperas somavam 2,5% do tempo; tira-las
+  nao aparece na media. Fica no conjunto da C18 (que traz tambem a parte 2 do PR, o estoque de buffers de 64 KiB).
+- PRs abertos do fork relidos em 30/11 22:00 pela API do GitHub (runs\state\prs-abertas.json): a comunidade publicou
+  numa hora #4635 (ritmo do present: 1% low +28%), #4639 (4 workers de DirectStorage), #4644, #4653 (write-watch
+  por linhas), #4650 (copias de 64 MB+ so' onde houve escrita), #4655 (fila em prioridade alta), #4636, #4652,
+  #4654, e o #4480 "Optimizations for RTX 5070 Ti + Ryzen 5 5600X" (119 commits, +19.702, com conflito: switches de
+  pipeline, textura, refresh, VICTORY_PAGE_SKIP e um cache de DirectStorage; o autor mede ~10% no CPU).
+
+## C18 - nvidiafork16 (wt-nvidia-fork16, ramo local/nvidia-rt16) = a C14 + #4635 #4639 #4644 #4653 #4650 #4655 - H75
+- Todos entraram limpos por cherry-pick (o #3760, mutex dos guardas, conflitou). Miram: o relogio de escrita (4,5 ms
+  por quadro), a copia de volta (10 ms), as travadas ao carregar e a suavidade (1% low).
+
+## H75 / H76 - C18 (run 20261130-220700 e 20261130-221409, zero falhas, 260 s cada; carga externa 38% e 34%): MELHOR QUE A C14 EM TODO TERMO DA CAMADA - BASE OFICIAL
+- H75 contra a C14 na MESMA CARGA (H65, 41%): preparo (janela pesada) 30,9 -> 24,5 ms; passos das listas 17,5 -> 14,9;
+  refreshes 9,3 -> 8,3; relogio de escrita 4,8 -> 4,1; relay pousando 13,4 -> 10,4; tempo das listas na placa 45,0 ->
+  43,5 ms. Termos do quadro: copia de volta 9,9 -> 8,2; preparo 26,3 -> 22,4. FPS 17,9 -> 18,7 (mediana) e 18,6 -> 19,9
+  (media); p10 14,8 -> 15,9; amostras abaixo de 15 fps 6 -> 3. Por faixa: 24,5 / 19,0 / 16,8 (C14: 24,7 / 18,1 / 15,2).
+- H76 (PC quieto no inicio, 34% no meio; cena mais pesada: 31 amostras em 4-6 mil draws): 18,7; por faixa 17,7* /
+  19,6 / 18,7 (*com uma amostra de travada: 8,6 fps, 116 ms); p10 15,9; abaixo de 15 fps: 3 de 49. Contra a C14 com
+  33% (H73): 24,0 / 18,9 / 17,1.
+- IMAGEM: piscar 2 de 190 (H75), zero quedas de luz; folha de contatos e quadro avulso (barco, 4.504 draws) sem
+  defeito. "dstorage: workers=3 priority=0" no log (o #4639 ativo). Esperas de residencia: as da H74.
+- O QUE CADA PECA FAZ (pelos textos dos PRs): #4653 e #4650 cortam os dois termos que miravam (relogio de escrita
+  4,8 -> 4,1; copia de volta 9,9 -> 8,2); #4644 tira as esperas de 200 ms; #4635 e #4639 sao suavidade (1% low,
+  virada de camera); #4655 e' a fila em prioridade alta.
+- CRITERIO "mediana >= 20,8" NAO FOI CUMPRIDO nas duas runs - pela carga externa (34-38%) e pela cena (H76 com o
+  dobro de amostras pesadas da H67), nao pela arvore: em carga igual ela ganha em todas as faixas pesadas. Promovida
+  a base oficial pelas run 220700 e 221409: JOGAR.bat -> tools\jogar-c18.ps1 (C14 -> referencia).
+
+## A PAREDE HOJE (C18, H57-H76; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
   40-44 ms por quadro em ~225 listas, 95% ocupada. 19,1-19,6 fps (H56/H57). A C12 fazia 17,9-18,8; a C11 17,5.

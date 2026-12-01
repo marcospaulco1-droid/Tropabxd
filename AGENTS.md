@@ -54,7 +54,7 @@ Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RT
 | Censo da placa por pipeline | run com `-Switches "...;VICTORY_CARD_METER_PIPELINES=1"` (medidor custa ~30% do fps: run de medição) e `python tools\cardpipes.py <run>` — ms por quadro, ligações por quadro e µs por ligação de cada pipeline, e o histograma por custo de cada ligação |
 | Quem gasta o CPU | `python tools\procs.py --out runs\<run>\procs.csv --segundos 320` (por processo: total, kernel, interrupção, DPC e os processos que mais cresceram) e `python tools\threads.py --pid <victory.exe> --segundos 280 --out runs\<run>\threads.csv` (tempo de **CPU** por fio, com o nome dos fios nossos: `victory-submit`, `victory-list-N`, `victory-relay`…; tempo de CPU não muda com preempção) |
 | Árvore nova no pipeline | `python tools\add_tree.py <nova> <origem> <pasta da worktree> <pasta do target> <cache> "<comentário 1>" ...` — clona a entrada da origem (regra 26: cópia, âncoras contadas, grava no fim) e põe o nome nas cinco listas |
-| Lançadores do jogador | **`JOGAR.bat` = base oficial** (hoje a C14; `tools\jogar-c14.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo). `JOGAR-C14.bat` é o mesmo; `JOGAR-C11.bat`, `-C12`, `-C13` são referências das árvores anteriores |
+| Lançadores do jogador | **`JOGAR.bat` = base oficial** (hoje a C18; `tools\jogar-c18.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo). `JOGAR-C18.bat` é o mesmo; `JOGAR-C11.bat`, `-C12`, `-C13`, `-C14` são referências das árvores anteriores |
 | Porta de máquina quieta | `python tools\quietgate.py --max-fora 20 --espera 1500` antes de lançar — só devolve 0 quando uma amostra de 10 s mostra ≤ 20% do PC ocupado fora do nosso processo (em 30/11 as mesmas árvores fizeram 19–20,8 com 22–26% e 17,7–17,9 com 40–42%: o Chrome do jogador decide mais que a mudança testada) |
 | Rastro de comandos numa quebra | `-Switches "...;VICTORY_LIST_TAIL=512"`: o `fail()` imprime os últimos comandos traduzidos de cada fio; minidump em `<target>\diag\crash-<pid>.dmp`, pilhas com `cdb -z <dmp> -y <pasta do pdb> -c ".lines; ~*kn 40; q"` e `tools\dumpthreads.py` / `threadwith.py` / `framefind.py` |
 | Amostrador do sistema | `sysmon.ps1` → `runs\<run>\sys.csv` (CPU, RAM, GPU, VRAM a cada 2 s) |
@@ -262,7 +262,23 @@ As marcadas **[guarda]** são conferidas pelo `pipeline.ps1`, que recusa a run s
 - Fork público com imagem: `fxceless/victory-fork` (remote `fxceless`); README dele (2026-11-25): 2,5–4 fps,
   prólogo com textura/sol, interiores pretos, ray tracing ainda off.
 
-## Decisao permanente: base de jogo = C14, arvore `nvidiafork12` (30/11/2026 21:20, pedido explicito do jogador)
+## Decisao permanente: base de jogo = C18, arvore `nvidiafork16` (30/11/2026 22:25, pedido explicito do jogador de 21:20: "continue a otimizacao")
+Substitui a base C14 da decisao abaixo, no mesmo dia e pelo mesmo pedido. As demais regras continuam.
+- O JOGADOR ABRE O `JOGAR.bat` -> `tools\jogar-c18.ps1` (ambiente efetivo da run 20261130-221409); `JOGAR-C18.bat`
+  e' o mesmo; C11, C12, C13 e C14 sao referencias.
+- C18 = C14 + seis PRs novos do fork (cherry-picks limpos no ramo `local/nvidia-rt16`, worktree `wt-nvidia-fork16`,
+  cache `D:\victory-data\cache-nvidia-fork16`): #4635 ritmo parelho do present, #4639 workers do DirectStorage (3 em
+  prioridade normal), #4644 espera de residencia so' para texturas e estoque de buffers de 64 KiB, #4653 write-watch
+  por linhas escritas, #4650 copias de 64 MB+ comparadas so' onde houve escrita, #4655 fila de desenho em prioridade alta.
+- Medido (H75 e H76, zero falhas, PC com 34-38% de carga externa): contra a C14 na mesma carga, preparo 30,9 -> 24,5
+  ms, copia de volta 9,9 -> 8,2, relay 13,4 -> 10,4, amostras abaixo de 15 fps 6 -> 3, piscar 2 em 190; por faixa de
+  draws 2-4 mil / 4-6 mil: 19,0-19,6 / 16,8-18,7 (C14: 18,1-19,2 / 15,2-20,2). Mediana 18,7 nas duas (carga externa);
+  a C14 fez 20,8 num momento de 26% de carga. As esperas de residencia cairam de 31-34 mil (6,5 s) para 800 (0,14 s).
+- NAO adotadas na mesma noite: C17 (`nvidiafork15` = C14 + seis PRs de refresh: neutra), VICTORY_WAIT_SPIN=500 (19,3).
+- A analise dos PRs abertos do fork pela API do GitHub (sem `gh` neste shell): `curl .../repos/trustno1-coder/
+  VIctory-NVIDIA/pulls?state=open&per_page=100&sort=updated` e `pulls/<n>` para o corpo.
+
+## Decisao permanente: base de jogo = C14, arvore `nvidiafork12` (30/11/2026 21:20, pedido explicito do jogador) — substituida pela de cima as 22:25
 Substitui a decisao de 29/11 no que diz respeito a BASE DE JOGO. As demais regras daquele bloco continuam (RT
 sempre on; nada capado; tudo em D:; registro e reboot sao decisao do jogador; nao promover sem numero).
 - Pedido do jogador (30/11, "1, 2 e 3 pode fazer"): trocar a base oficial da C11 para a C14, fechar a aba pesada
