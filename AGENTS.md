@@ -54,7 +54,7 @@ Alvo: GTA VI (dump Xbox Series `GTA6.Xbox.v1.0.2.1-<jogo>`) pelo VIctory numa RT
 | Censo da placa por pipeline | run com `-Switches "...;VICTORY_CARD_METER_PIPELINES=1"` (medidor custa ~30% do fps: run de medição) e `python tools\cardpipes.py <run>` — ms por quadro, ligações por quadro e µs por ligação de cada pipeline, e o histograma por custo de cada ligação |
 | Quem gasta o CPU | `python tools\procs.py --out runs\<run>\procs.csv --segundos 320` (por processo: total, kernel, interrupção, DPC e os processos que mais cresceram) e `python tools\threads.py --pid <victory.exe> --segundos 280 --out runs\<run>\threads.csv` (tempo de **CPU** por fio, com o nome dos fios nossos: `victory-submit`, `victory-list-N`, `victory-relay`…; tempo de CPU não muda com preempção) |
 | Árvore nova no pipeline | `python tools\add_tree.py <nova> <origem> <pasta da worktree> <pasta do target> <cache> "<comentário 1>" ...` — clona a entrada da origem (regra 26: cópia, âncoras contadas, grava no fim) e põe o nome nas cinco listas |
-| Lançadores do jogador | **`JOGAR.bat` = base oficial** (hoje a C19; `tools\jogar-c19.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo). `JOGAR-C19.bat` é o mesmo; `JOGAR-C11.bat`, `-C12`, `-C13`, `-C14`, `-C18` são referências das árvores anteriores |
+| Lançadores do jogador | **`JOGAR.bat` = base oficial** (hoje a C22; `tools\jogar-c22.ps1`: ambiente efetivo de uma run de referência + menu F1 salvo). `JOGAR-C22.bat` é o mesmo; `JOGAR-C19.bat`, `-C18`, `-C11`, `-C12`, `-C13`, `-C14` são referências das árvores anteriores |
 | Porta de máquina quieta | `python tools\quietgate.py --max-fora 20 --espera 1500` antes de lançar — só devolve 0 quando uma amostra de 10 s mostra ≤ 20% do PC ocupado fora do nosso processo (em 30/11 as mesmas árvores fizeram 19–20,8 com 22–26% e 17,7–17,9 com 40–42%: o Chrome do jogador decide mais que a mudança testada) |
 | Rastro de comandos numa quebra | `-Switches "...;VICTORY_LIST_TAIL=512"`: o `fail()` imprime os últimos comandos traduzidos de cada fio; minidump em `<target>\diag\crash-<pid>.dmp`, pilhas com `cdb -z <dmp> -y <pasta do pdb> -c ".lines; ~*kn 40; q"` e `tools\dumpthreads.py` / `threadwith.py` / `framefind.py` |
 | Amostrador do sistema | `sysmon.ps1` → `runs\<run>\sys.csv` (CPU, RAM, GPU, VRAM a cada 2 s) |
@@ -248,7 +248,10 @@ As marcadas **[guarda]** são conferidas pelo `pipeline.ps1`, que recusa a run s
     ~27 ms de relógio.
 32. **Arquivos LF são editados em modo binário.** `docs\HIPOTESES.md` é LF; a ferramenta de edição do agente
     grava CRLF no arquivo inteiro (30/11, duas vezes). Depois de qualquer edição: `grep -c $'\r'` tem de dar 0,
-    ou inserir via Python com `open(p, "rb")`/`"wb"`.
+    ou inserir via Python com `open(p, "rb")`/`"wb"`. Outro erro medido do mesmo tipo (01/12): num heredoc do bash as barras invertidas de um caminho Windows
+chegam ao Python como sequências de escape (`\t` vira TAB, `\v` vira tabulação vertical: "tools\terms.py" e
+"D:\victory-data" ficaram com caracteres de controle no HIPOTESES.md). Texto com caminho Windows entra pela
+ferramenta de escrita de arquivo ou por `bytes([92])`; nunca dentro de string Python em heredoc.
 
 ## Fontes externas
 
@@ -262,7 +265,36 @@ As marcadas **[guarda]** são conferidas pelo `pipeline.ps1`, que recusa a run s
 - Fork público com imagem: `fxceless/victory-fork` (remote `fxceless`); README dele (2026-11-25): 2,5–4 fps,
   prólogo com textura/sol, interiores pretos, ray tracing ainda off.
 
-## Decisao permanente: base de jogo = C19, arvore `nvidiafork17` (30/11/2026 23:00; pedido do jogador: "continue so' pare quando conseguir atingir 60 fps ... tenha controle total")
+## Decisao permanente: base de jogo = C22, arvore `nvidiafork20` (01/12/2026 02:40; pedido permanente do jogador de 30/11: "continue so' pare quando conseguir 60 fps ... tenha controle total")
+Substitui a C19, no mesmo pedido: a C22 e' a C19 + tres consertos NOSSOS da queda intermitente. As demais regras e decisoes
+continuam valendo (RT sempre on; nada capado; tudo em D:; launcher so' muda com numero; registry e reboot sao do jogador).
+- O JOGADOR ABRE O `JOGAR.bat` -> `tools\jogar-c22.ps1` (ambiente efetivo da run 20261130-232634 = H85: DLSS Quality +
+  geracao de quadros 3x, cache de DirectStorage, os tres padroes do #4138 desligados; KEEP_SHOWN=2; LIST_TAIL=512; tela
+  cheia; menu F1 salvo por cima). `JOGAR-C22.bat` e' o mesmo. C19, C18 e C11-C14 sao referencias.
+- C22 = ramo `local/nvidia-rt20` (worktree `wt-nvidia-fork20`, exe em `target-nvidia-fork20\diag`, cache
+  `D:\victory-data\cache-nvidia-fork20` = copia da C19, 22,1 GB) = rt17 + a216d59a2, 2387c491b, 558872b4a:
+  (1) `copy_texture_region` e `typed()` seguram o Arc<HostTexture> das duas texturas ate' o fim da chamada - `host_resource()`
+  emprestava uma referencia de dentro de um Arc que ele mesmo soltava, e a copia morria quando outro fio a substituia
+  (mais niveis, crescida) ou a solta por ociosidade, com a substituida liberada 1 s depois; (2) nenhuma copia e' gravada
+  nomeando um subrecurso que a copia na placa nao tem (o indice passava modulo dos niveis em `sub_extent`).
+- A QUEDA: "host GPU failure: a host command list did not close (0x80070057)" - 4 em ~75 runs (H70, H83, H91, H93), sempre
+  entre 106 e 133 s de mundo. O rastro (LIST_TAIL=512, run 20261201-012256) = o bake do titulo: nove CopyTextureRegion
+  textura -> textura, destino niveis 0-8 <- origem niveis 3-11, duas listas seguidas, a segunda recusada. Causa provavel
+  (nao provada): a referencia emprestada de uma copia ja' liberada (run 20261201-013954 leu uma vtable do D3D12Core no
+  lugar da textura de origem). O mesmo emprestimo esta' nos outros 46 pontos de `host_resource()`: relato ao fork, secao L.
+- Medido (H100 e H101, zero falhas, 255-259 s de mundo, guarda sem um aviso, fila de PSOs pico 0): 23,5 / 23,4 de mediana;
+  por faixa 29,9 / 23,7 / 20,7; preparo 20,9 ms (H92 = C19: 24,3; 29,9 / 24,9 / 21,7; preparo 21,0). Os consertos nao
+  custam nada medivel. A C19 fazia 22,3 / 21,8 / 21,5 no modo 4K com o PC quieto (H77-H79).
+- Candidatas NAO adotadas em 01/12: C21 (`nvidiafork19` = C19 + PRs do tradutor #4483 #4567 #4647 #4357 #4233 #4496 #4595
+  #3524, com os consertos): 24,7 (H94) - neutra no modo DLSS Quality (limite = CPU), sao PRs de correcao de imagem; medir
+  no modo 4K antes de promover. H98 (`VICTORY_LAZY_TEXTURES=0`): 7,9, VRAM cheia - fora. H99
+  (`VICTORY_CARD_BUFFERS_MIN_KB=1024`): 13,4 - fora (o #4644 vale ~10 fps).
+- A SALA DA PLACA e' o limite do rosto borrado e da textura que some e volta (HIPOTESES, H98/H99): 26-29 mil texturas por
+  run feitas em niveis baixos por falta de sala e 105-115 mil soltas por ociosidade e refeitas; buffers do titulo 5,6 GB
+  (grandes, precisos), alvos 1,9 GB, BLAS 0,9 GB, ~4,2 GB que o driver conta alem do que a camada rastreia.
+- Mudanca desta decisao exige novo pedido explicito do jogador.
+
+## Decisao permanente: base de jogo = C19, arvore `nvidiafork17` (30/11/2026 23:00;SUBSTITUIDA PELA C22 EM 01/12 02:40; pedido do jogador: "continue so' pare quando conseguir atingir 60 fps ... tenha controle total")
 Substitui a base C18 da decisao abaixo, no mesmo dia e pelo mesmo pedido. As demais regras continuam.
 - O JOGADOR ABRE O `JOGAR.bat` -> `tools\jogar-c19.ps1` (ambiente efetivo da run 20261130-224500); `JOGAR-C19.bat`
   e' o mesmo; C11, C12, C13, C14 e C18 sao referencias.

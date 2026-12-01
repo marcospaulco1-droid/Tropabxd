@@ -1851,7 +1851,7 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - LIXAO DE METODOLOGIA (regra 29): diff de variaveis nao ve padrao que virou -> tools\defaults_audit.py, que
   rodado no intervalo adotado acha exatamente o dc76e3f23 e mais 5 padroes com decisao pendente.
 
-## O MAPA TERMO A TERMO (tools	erms.py; medianas das linhas de fps no mundo; agua = luz da agua)
+## O MAPA TERMO A TERMO (tools\terms.py; medianas das linhas de fps no mundo; agua = luz da agua)
   run  config                                fps   quadro  preparo  GPU    volta
   H42  C11, agua on, RT por software        17,5   57,2    31,8     3,7    12,2
   H44  C12, agua off                        16,1   61,9    31,3    11,9    10,7
@@ -1863,7 +1863,7 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - CORRECAO (16:35): a primeira versao deste mapa foi escrita com dois rotulos trocados por mim - a coluna
   "volta" (3,9 -> 11,9 -> 28,8) era a espera de GPU, e a "GPU" era o tempo de texturas. A conclusao certa e'
   mais simples: a regressao da C12 x C11 esta' na ESPERA DA PLACA (3,7 -> 11,9 -> 28,8 ms), nao no preparo
-  (que ate melhora). Desde entao a tabela sai de tools	erms.py, com o nome de cada coluna no proprio script.
+  (que ate melhora). Desde entao a tabela sai de tools\terms.py, com o nome de cada coluna no proprio script.
 - A luz da agua em software (H45) deixa o quadro limitado pela placa: espera 28,8, p90 de 741-1.427 ms.
 
 ## H46 - SEM OS 4 SWITCHES DE MEMORIA DO SISTEMA (run 20261130-155902, agua on, zero falhas)
@@ -1889,7 +1889,7 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - VICTORY_WC_NO_BACK_HW=1 (591038736: as escritas write-combined ficam na placa tambem sob HW_RT). O switch
   pegou: 32.289 MB deixados na placa (H48: 0); 55 passes de hash sobre 292 pedacos (H48: 108 sobre 822; C11:
   56 sobre 244); aterrissagem 22,0 ms (H48: 36,3; C11: 17,5).
-- TERMOS (tools	erms.py): copia de volta 29,7 -> 11,1 ms; espera de GPU 1,5; mediana 17,1 (H48 16,9; C11 17,5).
+- TERMOS (tools\terms.py): copia de volta 29,7 -> 11,1 ms; espera de GPU 1,5; mediana 17,1 (H48 16,9; C11 17,5).
   Escritorio 22,3 (H48 22,0; C11 24,1). PISCAR: 1 quadro em 146 (C11 3 em 154), zero quedas de luz - o
   flicker DXR que o autor mediu (28-62 por 1000 quadros) NAO apareceu na nossa configuracao, nesta medida
   (gravacao a 10 fps: uma alternancia quadro a quadro pode escapar - confirmar com captura da diag antes de
@@ -2054,7 +2054,7 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   (cena pesada) - sobe e desce, nao e' vazamento; e' a placa cheia: 14.412 MB em uso de um orcamento de 14.952
   (texturas do titulo 2,3 GB em blocos de 3,1 GB com 0,7 GB livres; texturas que o host renderiza 3,0 GB; copias
   de buffers do titulo 3,9 GB; mais o RT: ~1,2 GB de BLAS). O pool recicla texturas ainda em uso: somem e voltam.
-- FIOS (tools	hreads.py): a primeira versao do resumo dividia o tempo pela VIDA de cada fio, e um fio curto
+- FIOS (tools\threads.py): a primeira versao do resumo dividia o tempo pela VIDA de cada fio, e um fio curto
   parecia um nucleo inteiro ("victory-process-memory 128%") - era artefato; corrigido para dividir pela run.
   A varredura de memoria do log (procmem, a cada 5 s) custa ~0,14 fio (112 varreduras de 0,2-3,2 s);
   VICTORY_PROCESS_MEMORY=0 a desliga - ganho pequeno. Os fios longos nao mudam com a correcao: victory-submit
@@ -2128,7 +2128,7 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   vigiada sem escrita vista e' conferida a cada 64 quadros em vez de a cada 8, e os turnos de hash espalham por
   pagina. Tradutor intocado: cache e livro clonados da C13, cache de driver semeado (964 MB) - fila de PSOs pico 0.
 - O PR FAZ O QUE PROMETE NO QUE ELE MEDE: "texture refreshes per frame, all threads" 7,2-8,1 -> 2,6 e 3,1 ms
-  (tools	exrefresh.py; p90 10,6-13,3 -> 8,3); preparo do fio que submete (janela pesada) 33,6-34,8 -> 29,0 e
+  (tools\texrefresh.py; p90 10,6-13,3 -> 8,3); preparo do fio que submete (janela pesada) 33,6-34,8 -> 29,0 e
   30,9 ms; relay pousando 14,8-16,9 -> 12,7 e 13,4 ms.
 - MAS O FPS NAO APARECEU: 18,1 (H64) e 17,9 (H65) contra 19,1 / 19,2 / 19,6 da C13 - porque as duas runs da
   C14 calharam com 40-42% DO PC OCUPADO FORA DO JOGO (Chrome), e as tres limpas da C13 com 22-29%. Com o CPU
@@ -2482,8 +2482,33 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   29,9 / 23,7 / 20,7; preparo 20,9 ms, copias 9,3, volta 8,2 (H92 = C19: 29,9 / 24,9 / 21,7; 24,3; preparo 21,0, copias 9,7).
   Os consertos nao custam nada medivel (um Arc a mais por copia de textura).
 - Lancadores prontos: JOGAR-C22.bat -> tools\jogar-c22.ps1 (o mesmo ambiente da H85 + menu F1 + tela cheia +
-  KEEP_SHOWN=2 + LIST_TAIL=512, cache D:ictory-data\cache-nvidia-fork20). JOGAR.bat so' troca depois da segunda run
+  KEEP_SHOWN=2 + LIST_TAIL=512, cache D:\victory-data\cache-nvidia-fork20). JOGAR.bat so' troca depois da segunda run
   limpa (H101). A placa no fim: 14.196 MB em uso de 14.622; buffers 5.583 MB; 114.816 texturas soltas por ociosidade.
+
+## H99 - SALA PARA AS TEXTURAS SUBINDO A LINHA DOS BUFFERS NA PLACA (VICTORY_CARD_BUFFERS_MIN_KB=1024): REFUTADA (01/12 02:27)
+- H99 (run 20261201-022750; C22 + MIN_KB=1024, a mesma configuracao da H100): 13,4 FPS de mediana (H100: 23,5). O tempo
+  de GPU por quadro foi de 2,5 para 23,5 ms: os buffers de 64 KB a 1 MB lidos pela PCIe travam os shaders (o #4644
+  da C18, que baixou a linha para 64 KB, vale ~10 fps neste PC). E AS COPIAS NA PLACA NAO ENCOLHERAM: 5.429 MB contra
+  5.583 MB na H100 - os 5,8 GB sao os buffers GRANDES do titulo (os heaps de 100+ MB que os shaders leem todo quadro),
+  nao os pequenos. Nao ha' sala para texturas a ganhar por esse lado.
+- Onde a sala NAO esta' (depois de H98 e H99): nao e' antecipar a copia (H98: VRAM cheia), nao e' tirar os buffers da
+  placa (H99: -10 fps). Restam por medir: (a) os ~4,2 GB que o driver conta alem do que a camada rastreia (pipelines,
+  alocadores de lista, cadeia de troca, DLSS/FG, BLAS 933 MB); (b) os 979 MB "reservados para alvos de renderizacao";
+  (c) na falta de sala, a copia refeita depois de solta por ociosidade mostrar o nivel baixo em vez do cinza (conserto
+  de codigo no fork: `let_go_idle` + `make_small` - descrito no relato, secao K). Nesta placa de 16 GB, com tudo ligado,
+  a pressao sobre as texturas e' estrutural.
+
+## H101 - SEGUNDA RUN LIMPA DA C22: 23,4 -> BASE OFICIAL = C22 (01/12 02:34)
+- H101 (run 20261201-023407; a mesma configuracao da H100): 23,4 de mediana, 255 s de mundo, ZERO falhas, guarda sem um
+  aviso. Com a H100 (23,5) sao duas run limpas: o JOGAR.bat passa a abrir a C22 (tools/jogar-c22.ps1); decisao no AGENTS.md.
+- O que o jogador tem hoje (01/12 02:40), de verdade e medido: ~23,5-24,7 fps NATIVOS em DLSS Quality sem geracao de
+  quadros, com os 12 fios do CPU, RT por hardware, nada capado; ~72 na tela com a geracao 3x. No modo 4K (melhor imagem):
+  21,5-22,3. A queda intermitente dos 106-133 s: conserto provavel (causa raiz achada por dump; duas runs limpas depois de
+  ~5% de queda por run - ainda e' pouco para afirmar). 60 fps nativos: nao - as paredes sao o fio que submete (~21 ms de
+  preparo por quadro), a placa (40-45 ms no modo 4K) e o proprio titulo (~140 ms de CPU por quadro).
+- Textura que some e volta / rosto borrado: a sala da placa (H98, H99). Nesta placa de 16 GB, com tudo ligado, a pressao
+  sobre as texturas e' estrutural; o que ajuda hoje: KEEP_SHOWN=2 (-57% de neutras), o cache de DirectStorage (dado
+  chega antes), os 12 fios. O conserto de codigo (nivel baixo em vez de cinza na copia refeita) esta' descrito no relato.
 
 ## A PAREDE HOJE (C19, H57-H92; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
