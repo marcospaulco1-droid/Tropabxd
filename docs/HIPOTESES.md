@@ -2321,6 +2321,29 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
   o das seis melhorias da C18 medido com a maquina parada. Pacote do cache: 14 GB depois da primeira sessao, 16 GB
   depois da segunda (em D:). PROMOVIDA a base oficial as 23:00: JOGAR.bat -> tools\jogar-c19.ps1.
 
+## H80 - PAGE_SKIP=1; SEND_COPIED_FIND=1 na C19 (run 20261130-225623, zero falhas, 260 s; carga 20%): SEM GANHO
+- 20,8 (faixas 26,7 / 20,8 / 18,1 / 17,1) contra 21,5-22,3 da C19 sem eles. Os termos do fio que submete ate'
+  caem (preparo 26,3 -> 20,8; refreshes 9,0 -> 6,8) - MAS A CENA DESTA RUN TINHA MENOS TELLS (6.393 contra 8.162):
+  por tell fica igual (preparo 3,2 us contra 3,25; refreshes 1,06 us contra 1,10). LICAO DE METODO: os termos do
+  preparo escalam com os tells da cena; comparar runs so' por tell. Os dois switches ficam FORA.
+
+## H81 - VICTORY_NATIVE_1440P=1 na C19 (run 20261130-230232): O TITULO QUEBRA NA PARTIDA
+- O runner patcheia a imagem para a saida 2560x1440 ("display 2560x1440 SDR, scene 2560x1440": cena em tamanho
+  cheio, sem reescalador) e o titulo morre no 16o quadro: "unhandled exception 0x80000003 at
+  game_scarlett_master.exe+0x31f50". Nao chegou ao mundo. O main novo do fork tem "Native output 2560x1440 on
+  every monitor" (550bcec5d) e "keep 512 MB below 4 GiB for the title's 32-bit reservations" (9e405ccbc) depois da
+  nossa base - a saida nativa em 1440p so' com o main novo (arvore a montar). NAO USAR VICTORY_NATIVE_1440P=1 nas
+  arvores atuais.
+- O QUE O JOGADOR REALMENTE ABRE: o menu F1 salvo (%LOCALAPPDATA%\victory\victory-settings.txt) diz
+  VICTORY_MENU_RES=1080to1440, VICTORY_MENU_DLSS=quality, VICTORY_MENU_FRAMEGEN=3, VICTORY_MENU_FG_TYPE=dlss. Os
+  launchers aplicam esse arquivo: o JOGAR.bat roda o jogo em DLSS Quality (cena de 960x540 para 1440p) com geracao
+  de quadros 3x - NAO no modo nativo que o pipeline mede e que o jogador pediu como meta. E' escolha do jogador no
+  menu (ou o padrao do fork salvo): nao mudei o arquivo; fica no relato para ele decidir.
+
+## H82 - A C19 COM OS 12 FIOS (-ReserveThreads 0; run 20261130-230630, zero falhas): INCONCLUSIVA
+- 20,2 com 32% de carga externa no meio (as tres da C19 com 10 fios fizeram 21,5-22,3 com 16-21%). O launcher do
+  jogador ja' usa os 12; repetir com o PC quieto se precisar do numero.
+
 ## A PAREDE HOJE (C19, H57-H79; medianas por quadro) E O CAMINHO PARA 60
   ABERTURA (barco/mar, 2-4,3 mil draws): quadro ~51 ms = preparo 27 (o fio que submete gasta ~22 ms de CPU
   nele) + copia de volta 10 (thread do lado) + espera de GPU 2-3 + resto ~9 (o proprio jogo); a placa faz
