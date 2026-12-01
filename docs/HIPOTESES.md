@@ -2650,6 +2650,22 @@ vidia\Streamlineind (as DLLs, nao a pasta mae): "Streamline: DLSS
 - FERRAMENTA NOVA: runs/state/closeprobe (Rust + windows 0.62, cargo run --release --offline) - a sonda do que o
   runtime recusa ao fechar uma lista; usar antes de suspeitar de qualquer comando.
 
+## H115 / H116 / H117 - A CORRIDA DE TRADUCAO NAO E': O DETECTOR CALOU NA QUEDA (01/12 05:21-05:33)
+- C22 @ 87a05ffd1: List::owner (o fio que traduz na lista de tras) tomado no inicio de cada traducao e solto no fim;
+  alarme contado com o nome dos dois fios quando uma segunda traducao comeca antes de a primeira acabar, quando a
+  submissao tira a lista (detach), quando o Recording::drop a fecha ou a devolve ao pool, ou quando um Reset chega,
+  nesse estado. Modo 4K, 170 s, sem debug layer.
+- H115 (052213?) 21,6 e H116 (052555) 20,9: limpas, zero alarmes. H117 (run 20261201-052925): 21,9 nas 21 amostras e
+  PROCESSO_SAIU aos 112 s com o mesmo "a host command list did not close (0x80070057)", a mesma lista do bake (9+9
+  copias 0-8 <- 3-11) - e ZERO alarmes do dono, zero 'closed twice', zero 'names a subresource', zero 'an upload's
+  copy names', zero 'does not fit'. Logo a hipotese "duas threads gravando na mesma lista" (relato M) esta' REFUTADA
+  no que toca a' traducao, ao detach, ao drop e ao reset: a lista teve um so' tradutor e ninguem a tocou enquanto.
+- A sonda do Close acrescentou: Reset do alocador ou da lista enquanto ela grava = recusado na hora (E_FAIL) e
+  IGNORADO, o Close segue S_OK (nao e' isso); transicoes repetidas ou 0 -> estado passam; TRANSICAO PARA ESCRITA |
+  LEITURA (COPY_DEST|COPY_SOURCE) ou com bits que nao sao estado = 0x80070057; transicao sem recurso = 0x80070057.
+- PROXIMO (H118+): VICTORY_HOST_TAIL=96 (commit 0b208e131) - o rastro dos comandos NOSSOS na lista (barreiras com
+  estados e recursos, copias com os dois recursos), impresso no fail() do Close.
+
 ## A PAREDE HOJE (C22, H57-H114; medianas por quadro) E O CAMINHO PARA 60
   TETOS MEDIDOS (01/12, por termo do quadro - tools/terms.py; config "QUALIDADE SEM FG" com 12 fios = a do launcher
   sem a geracao de quadros; H92/H94/H100/H101/H103): quadro 40,1-42,2 ms = PREPARO 20,9-21,1 (o fio que submete; sozinho
