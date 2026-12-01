@@ -1899,6 +1899,77 @@ fn untyped(l: CopyLocation, left_out: bool, texture: Option<(u64, u32, u16, u16)
     }
 }
 
+/// Whether `sub` names a subresource of the host texture `t`.
+///
+/// A copy's indices are mapped by [`held_sub`] against the host copy as it
+/// is then; one made again before the copy is recorded (from its small
+/// levels, for want of room) holds fewer, and [`sub_extent`] takes an index
+/// modulo the levels it finds, so [`fit_copy`] cannot see it. A copy naming
+/// one the copy does not hold was refused at the list's close (0x80070057;
+/// the tail of run 20261201-012256 at 110 s: nine levels, 0 to 8, copied
+/// from levels 3 to 11 of another texture, on the second of two such lists
+/// in a row, the first closed).
+#[cfg(windows)]
+fn sub_held(t: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, sub: u64) -> bool {
+    use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    // SAFETY: a live texture.
+    let d = unsafe { t.GetDesc() };
+    let layers = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u64::from(d.DepthOrArraySize) };
+    sub < u64::from(d.MipLevels.max(1)) * layers.max(1)
+}
+
+/// [`sub_held`] of the host texture behind `raw` (no reference taken).
+#[cfg(windows)]
+fn sub_held_raw(raw: *const std::ffi::c_void, sub: u64) -> bool {
+    // SAFETY: the interface pointer of a live host texture the location names.
+    sub_held(unsafe { &*raw.cast::<windows::Win32::Graphics::Direct3D12::ID3D12Resource>() }, sub)
+}
+
+/// A copy left out for naming a subresource its host copy does not hold
+/// ([`sub_held`]): the first eight times and then at powers of two, with both
+/// textures as the title and the host have them.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn copy_index_left_out(
+    what: &str,
+    dst: This,
+    dst_sub: u32,
+    dst_at: u64,
+    src: This,
+    src_sub: u32,
+    src_at: u64,
+    to: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    from: *const std::ffi::c_void,
+) {
+    use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+    static LEFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = LEFT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n > 8 && !n.is_power_of_two() {
+        return;
+    }
+    let shown = |t: &ID3D12Resource| {
+        // SAFETY: a live texture.
+        let d = unsafe { t.GetDesc() };
+        format!("{:?} {}x{} f{} mips {} array {}", d.Dimension, d.Width, d.Height, d.Format.0, d.MipLevels, d.DepthOrArraySize)
+    };
+    // SAFETY: as `sub_held_raw`.
+    let other = unsafe { &*from.cast::<ID3D12Resource>() };
+    tracing::warn!(
+        times = n,
+        ?dst,
+        dst_sub,
+        dst_at,
+        dst_held_from = held_base(dst),
+        ?src,
+        src_sub,
+        src_at,
+        src_held_from = held_base(src),
+        host_dst = %shown(to),
+        host_src = %shown(other),
+        "{what} names a subresource its host copy does not hold: left out"
+    );
+}
+
 extern "system" fn copy_texture_region(
     this: This,
     dst: *const CopyLocation,
@@ -1955,6 +2026,10 @@ extern "system" fn copy_texture_region(
             // before.
             static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if src.kind != FOOTPRINT && !crate::resource::host_resource(src.resource).is_some_and(|t| sub_held(&t, src_at)) {
+                held_left_out("a read back", dst.resource, src.resource);
+                return;
+            }
             let made = read_back(list, dst, x, y, z, src_host, source_box);
             #[cfg(feature = "diagnostics")]
             {
@@ -2094,6 +2169,21 @@ extern "system" fn copy_texture_region(
         crate::texture::host_write_listed(list, dst.resource);
         if same {
             SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        // Both indices against the copies as they are now ([`sub_held`]).
+        if !sub_held(&to, dst_at) || (src.kind != FOOTPRINT && !sub_held_raw(from.resource.cast(), src_at)) {
+            copy_index_left_out(
+                "a texture region copy",
+                dst.resource,
+                dst.footprint.offset as u32,
+                dst_at,
+                src.resource,
+                src.footprint.offset as u32,
+                src_at,
+                &to,
+                from.resource.cast(),
+            );
             return;
         }
         ensure_state(list, dst.resource, COPY_DEST);
@@ -2263,6 +2353,20 @@ extern "system" fn copy_texture_region(
                 }
             };
             let twin_host_box = twin_box.as_ref().map(std::ptr::from_ref).or(host_box);
+            if !sub_held(&other, location.footprint.offset) {
+                copy_index_left_out(
+                    "a copy into a placed twin",
+                    twin,
+                    twin_sub,
+                    location.footprint.offset,
+                    src.resource,
+                    src.footprint.offset as u32,
+                    src_at,
+                    &other,
+                    from.resource.cast(),
+                );
+                continue;
+            }
             // SAFETY: as above; the twin's subresource is as large as the
             // destination's (`crate::resource::host_target`), the box fitted to it.
             unsafe {
